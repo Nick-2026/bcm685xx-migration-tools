@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 
 pub fn format_size(size: u64) -> String {
     const KIB: u64 = 1024;

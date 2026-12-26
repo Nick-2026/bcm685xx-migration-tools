@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 //! Optional integration tests against local device backups and built U-Boot images.
 //!
 //! Private hardware backups are never stored in Git. To run these tests against
