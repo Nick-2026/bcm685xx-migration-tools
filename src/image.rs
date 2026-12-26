@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+use crate::display::format_size;
+use crate::dtb;
+use crate::hash;
+
+pub const MIN_UBOOT_SIZE: usize = 64 * 1024;
+/// 1.2 MiB (1,258,291 bytes).
+pub const MAX_UBOOT_SIZE: usize = (12 * 1024 * 1024) / 10;
+
+pub const EXPECTED_COMPAT: &str = "brcm,bcm96856";
+pub const EXPECTED_COMPATS: &[&str] = &[
+    "brcm,bcm96856",
+    "brcm,bcm6856",
+    "brcm,bcm96858",
+    "brcm,bcm6858",
+    "brcm,bcm96855",
+    "brcm,bcm6855",
+];
+pub const EXPECTED_MODEL_TOKENS: &[&str] = &["BCM685", "TEWA-1108V"];
+
+#[derive(Debug, Clone)]
+pub struct ValidatedImage {
+    pub size: usize,
+    pub sha256: String,
+    pub banner: String,
+    pub model: Option<String>,
+    pub compatible: Vec<String>,
+}
+
+fn find_banner(data: &[u8]) -> Option<String> {
+    let needle = b"U-Boot ";
+    let mut start = 0usize;
+    while let Some(rel) = data[start..].windows(needle.len()).position(|w| w == needle) {
+        let pos = start + rel;
+        let tail = &data[pos..data.len().min(pos + 96)];
+        let end = tail
+            .iter()
+            .position(|&b| b == 0 || b == b'\n' || b == b'\r')
+            .unwrap_or(tail.len());
+        let slice = &tail[..end];
+        if slice.len() >= needle.len() + 3
+            && slice.iter().all(|&b| b.is_ascii_graphic() || b == b' ')
+            && let Ok(text) = std::str::from_utf8(slice)
+        {
+            return Some(text.trim().to_string());
+        }
+        start = pos + needle.len();
+    }
+    None
+}
+
+pub fn validate_uboot(data: &[u8]) -> Result<ValidatedImage, String> {
+    if data.len() < MIN_UBOOT_SIZE || data.len() > MAX_UBOOT_SIZE {
+        return Err(format!(
+            "Invalid U-Boot size: {} ({} bytes); expected between {} and {} ({} bytes)",
+            format_size(data.len() as u64),
+            data.len(),
+            format_size(MIN_UBOOT_SIZE as u64),
+            format_size(MAX_UBOOT_SIZE as u64),
+            MAX_UBOOT_SIZE,
+        ));
+    }
+
+    let w0 = u32::from_le_bytes(data[0..4].try_into().expect("4 bytes"));
+    if (w0 & 0xfc00_0000) != 0x1400_0000 {
+        return Err(format!(
+            "Image does not start with an ARM64 unconditional branch instruction (word0 = 0x{w0:08x})"
+        ));
+    }
+
+    let banner = find_banner(data)
+        .ok_or_else(|| "Image does not contain a valid \"U-Boot \" banner string".to_string())?;
+
+    let mut matched = None;
+    for fdt in dtb::find_all(data) {
+        let model = dtb::model(fdt).map(ToString::to_string);
+        let compat: Vec<String> = dtb::compatible(fdt)
+            .unwrap_or_default()
+            .into_iter()
+            .map(ToString::to_string)
+            .collect();
+        let has_compat = compat
+            .iter()
+            .any(|c| EXPECTED_COMPATS.iter().any(|e| c == e));
+        let has_model = model
+            .as_deref()
+            .is_some_and(|m| EXPECTED_MODEL_TOKENS.iter().any(|tok| m.contains(tok)));
+        if has_compat || has_model {
+            matched = Some((model, compat));
+            break;
+        }
+    }
+
+    let (model, compatible) = matched.ok_or_else(|| {
+        format!(
+            "No embedded FDT (0xd00dfeed) matched BCM685xx compatible ({EXPECTED_COMPAT}) or model token"
+        )
+    })?;
+
+    Ok(ValidatedImage {
+        size: data.len(),
+        sha256: hash::sha256_hex(data),
+        banner,
+        model,
+        compatible,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dtb::fixture;
+
+    fn synthetic_uboot(model: &str, compat: &[&str]) -> Vec<u8> {
+        let mut img = vec![0u8; 128 * 1024];
+        img[0..4].copy_from_slice(&0x1400_000au32.to_le_bytes());
+        let banner = b"U-Boot 2026.07\0";
+        img[0x1000..0x1000 + banner.len()].copy_from_slice(banner);
+        let fdt = fixture::blob(model, compat);
+        img[0x4000..0x4000 + fdt.len()].copy_from_slice(&fdt);
+        img
+    }
+
+    #[test]
+    fn accepts_valid_tewa_image() {
+        let img = synthetic_uboot(
+            "TEWA-1108V (Broadcom BCM68560_B1)",
+            &["brcm,bcm96856", "brcm,bcm6856"],
+        );
+        let info = validate_uboot(&img).unwrap();
+        assert_eq!(info.banner, "U-Boot 2026.07");
+        assert_eq!(
+            info.model.as_deref(),
+            Some("TEWA-1108V (Broadcom BCM68560_B1)")
+        );
+        assert!(info.compatible.iter().any(|c| c == "brcm,bcm96856"));
+    }
+
+    #[test]
+    fn rejects_wrong_size() {
+        assert!(validate_uboot(&[0u8; 1024]).is_err());
+        assert!(validate_uboot(&vec![0u8; MAX_UBOOT_SIZE + 1]).is_err());
+    }
+
+    #[test]
+    fn rejects_bad_entry_instruction() {
+        let mut img = synthetic_uboot("TEWA-1108V", &["brcm,bcm96856"]);
+        img[0..4].copy_from_slice(&0xd503_201fu32.to_le_bytes());
+        assert!(validate_uboot(&img).is_err());
+    }
+
+    #[test]
+    fn rejects_missing_banner() {
+        let mut img = synthetic_uboot("TEWA-1108V", &["brcm,bcm96856"]);
+        img[0x1000..0x1010].fill(0);
+        assert!(validate_uboot(&img).is_err());
+    }
+
+    #[test]
+    fn rejects_wrong_board_fdt() {
+        let img = synthetic_uboot("Youhua PT1500-H10", &["youhua,pt1500", "realtek,rtl9617c"]);
+        assert!(validate_uboot(&img).is_err());
+    }
+}

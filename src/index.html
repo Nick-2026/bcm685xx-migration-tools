@@ -1,0 +1,417 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>BCM685xx Migration Tools</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, -apple-system, sans-serif; background: #f5f6f8; color: #18202a; }
+    body { margin: 0; padding: 32px 18px; }
+    main { max-width: 1020px; margin: auto; background: #fff; border: 1px solid #dfe3e8; border-radius: 10px; overflow: hidden; }
+    section { padding: 24px; }
+    section + section { border-top: 1px solid #dfe3e8; }
+    h1, h2, h3 { margin: 0 0 14px; font-weight: 650; }
+    h1 { font-size: 23px; }
+    h1 small { color: #667085; font-size: 13px; font-weight: 500; }
+    h2 { font-size: 18px; }
+    h3 { font-size: 15px; margin-top: 22px; color: #344054; }
+    .top { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+    .top h1 { margin-bottom: 0; }
+    .top button { flex: none; padding: 7px 12px; font-size: 13px; }
+    .steps { display: flex; flex-wrap: wrap; gap: 24px; padding: 0; margin: 22px 0 0; list-style: none; color: #667085; font-size: 14px; }
+    .steps [aria-current=step] { color: #1869b7; font-weight: 650; }
+    .step[hidden], button[hidden], a[hidden], div[hidden] { display: none; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { padding: 9px 8px; border-bottom: 1px solid #edf0f2; text-align: left; vertical-align: middle; }
+    th { color: #56616f; font-weight: 600; }
+    a { color: #1267c4; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .yes { color: #067647; font-weight: 500; }
+    .no { color: #b42318; font-weight: 500; }
+    .badge { display: inline-block; margin-left: 6px; padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; background: #e8f1fb; color: #1869b7; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; word-break: break-all; }
+    .sha-cell { min-width: 140px; }
+    .btn-link { padding: 4px 8px; font-size: 12px; border-radius: 5px; background: #f2f4f7; color: #344054; border: 1px solid #d0d5dd; cursor: pointer; }
+    .btn-link:hover { background: #e4e7ec; }
+    .btn-link:disabled { opacity: 0.6; cursor: default; }
+    label { display: grid; gap: 7px; font-size: 14px; font-weight: 600; }
+    input[type=file] { padding: 12px; border: 1px solid #cbd2d9; border-radius: 7px; background: #fafbfc; }
+    button { padding: 10px 18px; border: 0; border-radius: 7px; background: #1869b7; color: white; font: inherit; cursor: pointer; }
+    button:disabled { background: #a9b3bd; cursor: default; }
+    button.secondary { color: #344054; background: #f2f4f7; border: 1px solid #d0d5dd; }
+    button.danger { color: #fff; background: #b42318; }
+    .actions { display: flex; justify-content: space-between; gap: 12px; padding: 18px 24px; border-top: 1px solid #dfe3e8; }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 18px; }
+    footer { padding: 14px 24px; border-top: 1px solid #dfe3e8; text-align: center; font-size: 12px; color: #667085; }
+    .hint, #status, #done-status { margin: 12px 0 0; color: #5c6672; font-size: 14px; line-height: 1.5; }
+    .warn { margin: 16px 0 0; padding: 12px 14px; border-left: 3px solid #f0b429; background: #fffaeb; color: #6b4c00; font-size: 14px; line-height: 1.5; }
+    .okbox { margin: 16px 0 0; padding: 12px 14px; border-left: 3px solid #067647; background: #ecfdf3; color: #054f31; font-size: 14px; line-height: 1.5; }
+    .kv { display: grid; grid-template-columns: max-content 1fr; gap: 8px 18px; margin-top: 14px; font-size: 13px; }
+    .kv dt { color: #56616f; font-weight: 600; }
+    .kv dd { margin: 0; }
+    #status.error, #done-status.error { color: #b42318; font-weight: 500; }
+    #status.ok, #done-status.ok { color: #067647; font-weight: 500; }
+    @media (max-width: 760px) {
+      .hide-sm { display: none; }
+      body { padding: 12px 8px; }
+      section { padding: 16px; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <section>
+    <header class="top">
+      <h1><span data-t="title">BCM685xx Migration Tools</span> <small>v{{VERSION}} · {{BUILD}}</small></h1>
+      <button id="language" class="secondary" type="button">中文</button>
+    </header>
+    <p class="hint"><span data-t="deviceLabel">Device</span>: <strong>Broadcom BCM685xx (BCM68560_B1)</strong> · <span data-t="kernelLabel">Kernel</span>: {{KERNEL}}</p>
+    <ol class="steps" aria-label="Wizard steps" data-t-aria="wizardSteps">
+      <li id="step-label-1" aria-current="step" data-t="step1Label">1. Back up partitions &amp; factory data</li>
+      <li id="step-label-2" aria-current="false" data-t="step2Label">2. Upload &amp; migrate</li>
+      <li id="step-label-3" aria-current="false" data-t="step3Label">3. Done / Rollback</li>
+    </ol>
+  </section>
+
+  <section id="step-1" class="step" aria-labelledby="s1-title">
+    <h2 id="s1-title" data-t="backupTitle">Back up stock partitions &amp; factory data</h2>
+    <p class="hint" data-t="backupHint">Download your stock MTD partitions and UBI factory volumes before migrating. Gluebi MTD mirrors are hidden automatically. Phase A creates custom UBI volumes (vol_id &ge; 20) first; Phase B only updates uEnv copies inside loader PEB 5 then PEB 2.</p>
+
+    <h3 data-t="mtdHeading">Physical MTD partitions</h3>
+    {{MTD_TABLE}}
+
+    <h3 data-t="ubiHeading">UBI volumes (ubi0 on image)</h3>
+    {{UBI_TABLE}}
+  </section>
+
+  <section id="step-2" class="step" aria-labelledby="s2-title" hidden>
+    <h2 id="s2-title" data-t="flashTitle">Upload BCM685xx U-Boot binary &amp; migrate</h2>
+    <p class="hint" data-t="flashHint">The uploaded image is checked for size (64 KiB &ndash; 1.2 MiB), ARM64 branch entry instruction, U-Boot banner, and embedded FDT matching BCM685xx (brcm,bcm96856 / brcm,bcm6856) before anything is written.</p>
+    <form id="flash-form">
+      <label><span data-t="imageLabel">U-Boot binary (u-boot.bin)</span>
+        <input id="image" name="image" type="file" accept=".bin,application/octet-stream" required>
+      </label>
+      <p class="warn" data-t="keepPower">Do not cut power during migration. A full 2 MiB backup of loader is saved to /tmp/tewa1108v-loader-backup.bin first. Stock UBI volumes 0..18 are never modified. PEB 5 is written and 128 KiB readback-verified before PEB 2 is touched.</p>
+      <p class="hint" id="preflash-link-wrap" {{PREFLASH_HIDDEN}}><a href="/backup/pre-flash" data-t="preFlash">Download the pre-flash 2 MiB loader backup</a></p>
+      <p id="status" role="status" aria-live="polite"></p>
+      <div class="btn-row" id="error-rollback-wrap" hidden>
+        <button id="error-rollback" type="button" class="danger" data-t="rollbackBtn">Rollback loader (PEB 5 &amp; PEB 2)</button>
+      </div>
+    </form>
+  </section>
+
+  <section id="step-3" class="step" aria-labelledby="s3-title" hidden>
+    <h2 id="s3-title" data-t="doneTitle">Migration complete</h2>
+    <p class="okbox" id="done-summary" data-t="doneHint">Dual-boot U-Boot is installed and verified. Reboot to enter the Web recovery UI at http://192.168.1.1/ (DHCP pool 192.168.1.100&ndash;199).</p>
+    <dl class="kv" id="result-kv" hidden>
+      <dt data-t="kvUboot">tewa_uboot</dt><dd class="mono" id="res-uboot"></dd>
+      <dt data-t="kvUbootSha">U-Boot SHA-256</dt><dd class="mono" id="res-uboot-sha"></dd>
+      <dt data-t="kvVols">UBI volumes</dt><dd class="mono" id="res-vols"></dd>
+      <dt data-t="kvCrc">loader uEnv CRC</dt><dd class="mono" id="res-crc"></dd>
+      <dt data-t="kvBackup">Pre-flash backup</dt><dd class="mono" id="res-backup"></dd>
+    </dl>
+    <p class="hint"><a href="/backup/pre-flash" data-t="preFlash">Download the pre-flash 2 MiB loader backup</a></p>
+    <div class="btn-row">
+      <button id="reboot-btn" type="button" data-t="rebootBtn">Reboot router now</button>
+      <button id="rollback-btn" type="button" class="danger" data-t="rollbackBtn">Rollback loader (PEB 5 &amp; PEB 2)</button>
+    </div>
+    <p id="done-status" role="status" aria-live="polite"></p>
+  </section>
+
+  <nav class="actions" aria-label="Wizard actions" data-t-aria="wizardActions">
+    <button id="back" class="secondary" type="button" data-t="back" disabled>Back</button>
+    <button id="next" type="button" data-t="next">Continue</button>
+    <button id="submit" type="submit" form="flash-form" data-t="migrate" hidden disabled>Start migration</button>
+  </nav>
+  <footer><span data-t="footerText">BCM685xx pure-source stock migration utility · Zero proprietary blobs</span></footer>
+</main>
+<script>
+const words = {
+  en: {
+    title: 'BCM685xx Migration Tools',
+    deviceLabel: 'Device',
+    kernelLabel: 'Kernel',
+    wizardSteps: 'Wizard steps',
+    wizardActions: 'Wizard actions',
+    step1Label: '1. Back up partitions & factory data',
+    step2Label: '2. Upload & migrate',
+    step3Label: '3. Done / Rollback',
+    backupTitle: 'Back up stock partitions & factory data',
+    backupHint: 'Download your stock MTD partitions and UBI factory volumes before migrating. Gluebi MTD mirrors are hidden automatically. Phase A creates custom UBI volumes (vol_id >= 20) first; Phase B only updates uEnv copies inside loader PEB 5 then PEB 2.',
+    mtdHeading: 'Physical MTD partitions',
+    ubiHeading: 'UBI volumes (ubi0 on image)',
+    noPartitions: 'No physical MTD partitions found.',
+    noUbi: 'No UBI volumes found on ubi0.',
+    device: 'Device',
+    name: 'Name',
+    size: 'Size',
+    eraseBlock: 'Erase block',
+    physicalOffset: 'Physical offset',
+    writable: 'Writable',
+    volType: 'Type',
+    sha256: 'SHA-256',
+    computeSha: 'Compute',
+    computing: 'Computing…',
+    recommended: 'Recommended',
+    yes: 'yes',
+    no: 'no',
+    download: 'Download',
+    flashTitle: 'Upload BCM685xx U-Boot binary & migrate',
+    flashHint: 'The uploaded image is checked for size (64 KiB – 1.2 MiB), ARM64 branch entry instruction, U-Boot banner, and embedded FDT matching BCM685xx (brcm,bcm96856 / brcm,bcm6856) before anything is written.',
+    imageLabel: 'U-Boot binary (u-boot.bin)',
+    keepPower: 'Do not cut power during migration. A full 2 MiB backup of loader is saved to /tmp/tewa1108v-loader-backup.bin first. Stock UBI volumes 0..18 are never modified. PEB 5 is written and 128 KiB readback-verified before PEB 2 is touched.',
+    preFlash: 'Download the pre-flash 2 MiB loader backup',
+    doneTitle: 'Migration complete',
+    doneHint: 'Dual-boot U-Boot is installed and verified. Reboot to enter the Web recovery UI at http://192.168.1.1/ (DHCP pool 192.168.1.100–199).',
+    kvUboot: 'tewa_uboot',
+    kvUbootSha: 'U-Boot SHA-256',
+    kvVols: 'UBI volumes',
+    kvCrc: 'loader uEnv CRC',
+    kvBackup: 'Pre-flash backup',
+    rebootBtn: 'Reboot router now',
+    rollbackBtn: 'Rollback loader (PEB 5 & PEB 2)',
+    back: 'Back',
+    next: 'Continue',
+    migrate: 'Start migration',
+    backupConfirm: 'Have you backed up loader and the stock factory UBI volumes (bob, data, rootfs2, frwk2)?',
+    rollbackConfirm: 'Restore loader PEB 5 and PEB 2 from /tmp/tewa1108v-loader-backup.bin?',
+    rebootConfirm: 'Reboot the router now?',
+    working: 'Validating image, backing up loader, installing UBI volumes (Phase A), and updating PEB 5 -> PEB 2 (Phase B)…',
+    rollingBack: 'Restoring PEB 5 and PEB 2 from pre-flash backup…',
+    rebooting: 'Reboot scheduled. Wait ~30 seconds, then open http://192.168.1.1/.',
+    footerText: 'BCM685xx pure-source stock migration utility · Zero proprietary blobs'
+  },
+  zh: {
+    title: 'BCM685xx 免拆机迁移工具',
+    deviceLabel: '本机设备',
+    kernelLabel: '内核版本',
+    wizardSteps: '引导步骤',
+    wizardActions: '引导操作',
+    step1Label: '1. 备份原厂分区与数据',
+    step2Label: '2. 上传镜像并迁移',
+    step3Label: '3. 完成 / 回滚',
+    backupTitle: '备份原厂分区与出厂数据',
+    backupHint: '迁移前请先下载原厂物理 MTD 分区与 UBI 卷（已自动跳过 gluebi 镜像）。阶段 A 先创建自定义 UBI 卷（vol_id >= 20）并做 SHA-256 校验；阶段 B 再按 PEB 5 → PEB 2 顺序更新 loader 中的 uEnv。',
+    mtdHeading: '物理 MTD 分区',
+    ubiHeading: 'UBI 卷（image 上的 ubi0）',
+    noPartitions: '未发现物理 MTD 分区。',
+    noUbi: '未发现 ubi0 卷。',
+    device: '设备',
+    name: '名称',
+    size: '大小',
+    eraseBlock: '擦除块',
+    physicalOffset: '物理偏移',
+    writable: '可写',
+    volType: '类型',
+    sha256: 'SHA-256',
+    computeSha: '计算校验',
+    computing: '计算中…',
+    recommended: '建议备份',
+    yes: '是',
+    no: '否',
+    download: '下载',
+    flashTitle: '上传 BCM685xx U-Boot 镜像并迁移',
+    flashHint: '写入前将校验镜像大小（64 KiB – 1.2 MiB）、ARM64 跳转指令、U-Boot 横幅及内嵌 BCM685xx FDT（brcm,bcm96856 / brcm,bcm6856）。',
+    imageLabel: 'U-Boot 镜像（u-boot.bin）',
+    keepPower: '迁移期间切勿断电！写入前会先保存完整 2 MiB loader 备份至 /tmp/tewa1108v-loader-backup.bin，绝不修改原厂 UBI 卷 0..18。PEB 5 写入并完成 128 KiB 回读校验后，才会写入 PEB 2。',
+    preFlash: '下载刷写前 2 MiB loader 备份',
+    doneTitle: '迁移完成',
+    doneHint: '双启动 U-Boot 已写入并校验通过。重启后请访问 http://192.168.1.1/（DHCP 地址池 192.168.1.100–199）。',
+    kvUboot: 'tewa_uboot',
+    kvUbootSha: 'U-Boot SHA-256',
+    kvVols: 'UBI 卷 ID',
+    kvCrc: 'loader uEnv CRC',
+    kvBackup: '刷写前备份',
+    rebootBtn: '立即重启路由器',
+    rollbackBtn: '回滚 loader（PEB 5 与 PEB 2）',
+    back: '返回',
+    next: '继续',
+    migrate: '开始迁移',
+    backupConfirm: '确认已备份 loader 以及原厂关键 UBI 卷（bob、data、rootfs2、frwk2）？',
+    rollbackConfirm: '确认从 /tmp/tewa1108v-loader-backup.bin 恢复 loader 的 PEB 5 与 PEB 2？',
+    rebootConfirm: '确认立即重启路由器？',
+    working: '正在校验镜像、备份 loader、安装 UBI 卷（阶段 A）并更新 PEB 5 → PEB 2（阶段 B）…',
+    rollingBack: '正在从刷写前备份恢复 PEB 5 与 PEB 2…',
+    rebooting: '已发送重启指令，请等待约 30 秒后打开 http://192.168.1.1/。',
+    footerText: 'BCM685xx 纯源码原厂态免拆机迁移工具 · 零闭源二进制'
+  }
+};
+
+let language = (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+const t = key => words[language][key];
+const languageButton = document.querySelector('#language');
+
+function applyLanguage() {
+  document.documentElement.lang = language === 'zh' ? 'zh-CN' : 'en';
+  document.title = t('title');
+  document.querySelectorAll('[data-t]').forEach(el => {
+    el.textContent = t(el.dataset.t);
+  });
+  document.querySelectorAll('[data-t-aria]').forEach(el => {
+    el.setAttribute('aria-label', t(el.dataset.tAria));
+  });
+  languageButton.textContent = language === 'zh' ? 'English' : '中文';
+}
+languageButton.addEventListener('click', () => {
+  language = language === 'en' ? 'zh' : 'en';
+  applyLanguage();
+});
+applyLanguage();
+
+const step1 = document.querySelector('#step-1');
+const step2 = document.querySelector('#step-2');
+const step3 = document.querySelector('#step-3');
+const lbl1 = document.querySelector('#step-label-1');
+const lbl2 = document.querySelector('#step-label-2');
+const lbl3 = document.querySelector('#step-label-3');
+const back = document.querySelector('#back');
+const next = document.querySelector('#next');
+const submit = document.querySelector('#submit');
+const form = document.querySelector('#flash-form');
+const imageInput = document.querySelector('#image');
+const statusEl = document.querySelector('#status');
+const doneStatusEl = document.querySelector('#done-status');
+const doneSummary = document.querySelector('#done-summary');
+const resultKv = document.querySelector('#result-kv');
+const preflashWrap = document.querySelector('#preflash-link-wrap');
+const errRollbackWrap = document.querySelector('#error-rollback-wrap');
+const errRollbackBtn = document.querySelector('#error-rollback');
+const rollbackBtn = document.querySelector('#rollback-btn');
+const rebootBtn = document.querySelector('#reboot-btn');
+
+let currentStep = 1;
+let busy = false;
+
+function updateSubmit() {
+  submit.disabled = busy || !imageInput.files.length;
+}
+
+function showStep(n) {
+  currentStep = n;
+  step1.hidden = n !== 1;
+  step2.hidden = n !== 2;
+  step3.hidden = n !== 3;
+  lbl1.setAttribute('aria-current', n === 1 ? 'step' : 'false');
+  lbl2.setAttribute('aria-current', n === 2 ? 'step' : 'false');
+  lbl3.setAttribute('aria-current', n === 3 ? 'step' : 'false');
+  back.disabled = busy || n === 1 || n === 3;
+  next.hidden = n !== 1;
+  submit.hidden = n !== 2;
+  updateSubmit();
+}
+
+next.addEventListener('click', () => {
+  if (window.confirm(t('backupConfirm'))) showStep(2);
+});
+back.addEventListener('click', () => {
+  if (currentStep === 2 && !busy) showStep(1);
+});
+imageInput.addEventListener('change', updateSubmit);
+
+document.querySelectorAll('.sha-btn').forEach(btn => {
+  btn.addEventListener('click', async () => {
+    const url = btn.dataset.url;
+    const out = document.getElementById(btn.dataset.target);
+    btn.disabled = true;
+    out.textContent = t('computing');
+    try {
+      const resp = await fetch(url);
+      const data = await resp.json();
+      if (!resp.ok) {
+        out.textContent = data.message || `HTTP ${resp.status}`;
+      } else {
+        out.textContent = data.sha256;
+      }
+    } catch (_) {
+      out.textContent = 'Request failed';
+    }
+    btn.disabled = false;
+  });
+});
+
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  busy = true;
+  back.disabled = true;
+  errRollbackWrap.hidden = true;
+  updateSubmit();
+  statusEl.className = '';
+  statusEl.dataset.t = 'working';
+  statusEl.textContent = t('working');
+  try {
+    const resp = await fetch('/api/flash', { method: 'POST', body: new FormData(form) });
+    const data = await resp.json().catch(() => ({ message: `HTTP ${resp.status}` }));
+    delete statusEl.dataset.t;
+    if (resp.ok && data.ok) {
+      preflashWrap.hidden = false;
+      doneSummary.textContent = data.message;
+      document.querySelector('#res-uboot').textContent = `vol ${data.uboot_vol_id} (${data.uboot_reserved_pebs} PEBs, ${data.uboot_size} B)`;
+      document.querySelector('#res-uboot-sha').textContent = data.uboot_sha256;
+      document.querySelector('#res-vols').textContent = `tewa_uboot=${data.uboot_vol_id}, tewa_mode=${data.mode_vol_id}, tewa_env=${data.env_vol_id}, tewa_env_r=${data.env_r_vol_id}`;
+      document.querySelector('#res-crc').textContent = `${data.old_uenv_crc} -> ${data.new_uenv_crc} (${data.new_uenv_active_bytes} B)`;
+      document.querySelector('#res-backup').textContent = `${data.backup_path} (${data.backup_sha256})`;
+      resultKv.hidden = false;
+      busy = false;
+      showStep(3);
+      return;
+    }
+    statusEl.className = 'error';
+    statusEl.textContent = data.message || `HTTP ${resp.status}`;
+    const statusResp = await fetch('/api/status').then(r => r.json()).catch(() => null);
+    if (statusResp && statusResp.backup_exists) {
+      preflashWrap.hidden = false;
+      errRollbackWrap.hidden = false;
+    }
+  } catch (_) {
+    delete statusEl.dataset.t;
+    statusEl.className = 'error';
+    statusEl.textContent = 'Network request failed';
+  }
+  busy = false;
+  back.disabled = false;
+  updateSubmit();
+});
+
+async function runRollback(targetStatus) {
+  if (!window.confirm(t('rollbackConfirm'))) return;
+  busy = true;
+  rollbackBtn.disabled = true;
+  errRollbackBtn.disabled = true;
+  targetStatus.className = '';
+  targetStatus.textContent = t('rollingBack');
+  try {
+    const resp = await fetch('/api/rollback', { method: 'POST' });
+    const data = await resp.json().catch(() => ({ message: `HTTP ${resp.status}` }));
+    targetStatus.className = resp.ok ? 'ok' : 'error';
+    targetStatus.textContent = data.message || `HTTP ${resp.status}`;
+  } catch (_) {
+    targetStatus.className = 'error';
+    targetStatus.textContent = 'Network request failed';
+  }
+  busy = false;
+  rollbackBtn.disabled = false;
+  errRollbackBtn.disabled = false;
+}
+
+rollbackBtn.addEventListener('click', () => runRollback(doneStatusEl));
+errRollbackBtn.addEventListener('click', () => runRollback(statusEl));
+
+rebootBtn.addEventListener('click', async () => {
+  if (!window.confirm(t('rebootConfirm'))) return;
+  rebootBtn.disabled = true;
+  rollbackBtn.disabled = true;
+  try {
+    const resp = await fetch('/api/reboot', { method: 'POST' });
+    const data = await resp.json().catch(() => ({ message: `HTTP ${resp.status}` }));
+    doneStatusEl.className = resp.ok ? 'ok' : 'error';
+    doneStatusEl.textContent = resp.ok ? t('rebooting') : (data.message || `HTTP ${resp.status}`);
+  } catch (_) {
+    doneStatusEl.className = 'error';
+    doneStatusEl.textContent = 'Network request failed';
+    rebootBtn.disabled = false;
+    rollbackBtn.disabled = false;
+  }
+});
+</script>
+</body>
+</html>
