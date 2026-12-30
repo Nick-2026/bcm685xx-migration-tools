@@ -20,7 +20,7 @@
     .top button { flex: none; padding: 7px 12px; font-size: 13px; }
     .steps { display: flex; flex-wrap: wrap; gap: 24px; padding: 0; margin: 22px 0 0; list-style: none; color: #667085; font-size: 14px; }
     .steps [aria-current=step] { color: #1869b7; font-weight: 650; }
-    .step[hidden], button[hidden], a[hidden], div[hidden] { display: none; }
+    .step[hidden], button[hidden], a[hidden], div[hidden], p[hidden], label[hidden] { display: none; }
     table { width: 100%; border-collapse: collapse; font-size: 14px; }
     th, td { padding: 9px 8px; border-bottom: 1px solid #edf0f2; text-align: left; vertical-align: middle; }
     th { color: #56616f; font-weight: 600; }
@@ -34,7 +34,8 @@
     .btn-link { padding: 4px 8px; font-size: 12px; border-radius: 5px; background: #f2f4f7; color: #344054; border: 1px solid #d0d5dd; cursor: pointer; }
     .btn-link:hover { background: #e4e7ec; }
     .btn-link:disabled { opacity: 0.6; cursor: default; }
-    label { display: grid; gap: 7px; font-size: 14px; font-weight: 600; }
+    label { display: grid; gap: 7px; font-size: 14px; font-weight: 600; margin-top: 14px; }
+    label.check { display: flex; align-items: center; gap: 8px; font-weight: 500; }
     input[type=file] { padding: 12px; border: 1px solid #cbd2d9; border-radius: 7px; background: #fafbfc; }
     button { padding: 10px 18px; border: 0; border-radius: 7px; background: #1869b7; color: white; font: inherit; cursor: pointer; }
     button:disabled { background: #a9b3bd; cursor: default; }
@@ -58,14 +59,14 @@
     }
   </style>
 </head>
-<body>
+<body data-board="{{BOARD_ID}}">
 <main>
   <section>
     <header class="top">
       <h1><span data-t="title">BCM685xx Migration Tools</span> <small>v{{VERSION}} · {{BUILD}}</small></h1>
       <button id="language" class="secondary" type="button">中文</button>
     </header>
-    <p class="hint"><span data-t="deviceLabel">Device</span>: <strong>Broadcom BCM685xx (BCM68560_B1)</strong> · <span data-t="kernelLabel">Kernel</span>: {{KERNEL}}</p>
+    <p class="hint"><span data-t="deviceLabel">Device</span>: <strong>{{DEVICE_NAME}}</strong> · <span data-t="kernelLabel">Kernel</span>: {{KERNEL}}</p>
     <ol class="steps" aria-label="Wizard steps" data-t-aria="wizardSteps">
       <li id="step-label-1" aria-current="step" data-t="step1Label">1. Back up partitions &amp; factory data</li>
       <li id="step-label-2" aria-current="false" data-t="step2Label">2. Upload &amp; migrate</li>
@@ -75,27 +76,45 @@
 
   <section id="step-1" class="step" aria-labelledby="s1-title">
     <h2 id="s1-title" data-t="backupTitle">Back up stock partitions &amp; factory data</h2>
-    <p class="hint" data-t="backupHint">Download your stock MTD partitions and UBI factory volumes before migrating. Gluebi MTD mirrors are hidden automatically. Phase A creates custom UBI volumes (vol_id &ge; 20) first; Phase B only updates uEnv copies inside loader PEB 5 then PEB 2.</p>
+    <p class="hint" data-t="backupHint" {{TEWA_HIDDEN}}>Download your stock MTD partitions and UBI factory volumes before migrating. Gluebi MTD mirrors are hidden automatically. Phase A creates custom UBI volumes (vol_id &ge; 20) first; Phase B only updates uEnv copies inside loader PEB 5 then PEB 2.</p>
+    <p class="hint" data-t="backupHintG3000t" {{G3000T_HIDDEN}}>Download your Sony NSD-G3000T physical MTD partitions (mtd0..mtd18) and attached UBI volumes (ubi0..ubi17) before migrating. Gluebi mirrors are skipped automatically. Stock 2024 kfs_2/lib_2, flash_map, pcbasn, protect, configuration, app_data, bluetooth, and reserved_bbt are strictly write-locked.</p>
 
     <h3 data-t="mtdHeading">Physical MTD partitions</h3>
     {{MTD_TABLE}}
 
-    <h3 data-t="ubiHeading">UBI volumes (ubi0 on image)</h3>
+    <h3 data-t="ubiHeading" {{TEWA_HIDDEN}}>UBI volumes (ubi0 on image)</h3>
+    <h3 data-t="ubiHeadingG3000t" {{G3000T_HIDDEN}}>Attached UBI volumes (ubi0..ubi17)</h3>
     {{UBI_TABLE}}
   </section>
 
   <section id="step-2" class="step" aria-labelledby="s2-title" hidden>
     <h2 id="s2-title" data-t="flashTitle">Upload BCM685xx U-Boot binary &amp; migrate</h2>
-    <p class="hint" data-t="flashHint">The uploaded image is checked for size (64 KiB &ndash; 1.2 MiB), ARM64 branch entry instruction, U-Boot banner, and embedded FDT matching BCM685xx (brcm,bcm96856 / brcm,bcm6856) before anything is written.</p>
+    <p class="hint" data-t="flashHint" {{TEWA_HIDDEN}}>The uploaded image is checked for size (64 KiB &ndash; 1.2 MiB), ARM64 branch entry instruction, U-Boot banner, and embedded FDT matching BCM685xx (brcm,bcm96856 / brcm,bcm6856) before anything is written.</p>
+    <p class="hint" data-t="flashHintG3000t" {{G3000T_HIDDEN}}>The uploaded U-Boot binary is strictly checked for BCM6858 / Sony NSD-G3000T FDT (brcm,bcm96858 / sony,nsd-g3000t) and packed into filestruct_cfe.bin (vol_id=10) for cferam2 then cferam1, while kfs_1 is seeded with g3000t_env/g3000t_env_r/g3000t_mode. Optionally upload an unsecure BCM96858 Stage-1 (mtd0) image — live cfe-v, NVRAM_DATA, and all nVrAmDaT mirrors are spliced automatically.</p>
     <form id="flash-form">
       <label><span data-t="imageLabel">U-Boot binary (u-boot.bin)</span>
         <input id="image" name="image" type="file" accept=".bin,application/octet-stream" required>
       </label>
-      <p class="warn" data-t="keepPower">Do not cut power during migration. A full 2 MiB backup of loader is saved to /tmp/tewa1108v-loader-backup.bin first. Stock UBI volumes 0..18 are never modified. PEB 5 is written and 128 KiB readback-verified before PEB 2 is touched.</p>
-      <p class="hint" id="preflash-link-wrap" {{PREFLASH_HIDDEN}}><a href="/backup/pre-flash" data-t="preFlash">Download the pre-flash 2 MiB loader backup</a></p>
+      <label {{G3000T_HIDDEN}}><span data-t="stage1Label">Optional Stage-1 binary for mtd0 (unsecure cferom / u-boot-tpl, max 2 MiB)</span>
+        <input id="stage1" name="stage1" type="file" accept=".bin,application/octet-stream">
+      </label>
+      <label class="check" {{G3000T_HIDDEN}}>
+        <input id="force-otp" name="force_otp_unverified" type="checkbox" value="1">
+        <span data-t="forceOtpLabel">I have verified SoC OTP is unsecure (required if /dev/otp cannot be auto-verified when flashing Stage-1)</span>
+      </label>
+      <p class="warn" data-t="keepPower" {{TEWA_HIDDEN}}>Do not cut power during migration. A full 2 MiB backup of loader is saved to /tmp/tewa1108v-loader-backup.bin first. Stock UBI volumes 0..18 are never modified. PEB 5 is written and 128 KiB readback-verified before PEB 2 is touched.</p>
+      <p class="warn" data-t="keepPowerG3000t" {{G3000T_HIDDEN}}>Do not cut power during migration. Full backups of mtd0, mtd2, and mtd12 are fsynced to /tmp/g3000t-mtd{0,2,12}-backup.bin before erasing any block. Stock 2024 kfs_2/lib_2 and protect are never modified.</p>
+      <p class="hint" id="preflash-link-wrap" {{PREFLASH_HIDDEN}}>
+        <a href="/backup/pre-flash" data-t="preFlash" {{TEWA_HIDDEN}}>Download the pre-flash 2 MiB loader backup</a>
+        <span {{G3000T_HIDDEN}}>
+          <a href="/backup/pre-flash/mtd0">mtd0 backup</a> ·
+          <a href="/backup/pre-flash/mtd2">mtd2 backup</a> ·
+          <a href="/backup/pre-flash/mtd12">mtd12 backup</a>
+        </span>
+      </p>
       <p id="status" role="status" aria-live="polite"></p>
       <div class="btn-row" id="error-rollback-wrap" hidden>
-        <button id="error-rollback" type="button" class="danger" data-t="rollbackBtn">Rollback loader (PEB 5 &amp; PEB 2)</button>
+        <button id="error-rollback" type="button" class="danger" data-t="rollbackBtn">Rollback</button>
       </div>
     </form>
   </section>
@@ -104,16 +123,21 @@
     <h2 id="s3-title" data-t="doneTitle">Migration complete</h2>
     <p class="okbox" id="done-summary" data-t="doneHint">Dual-boot U-Boot is installed and verified. Reboot to enter the Web recovery UI at http://192.168.1.1/ (DHCP pool 192.168.1.100&ndash;199).</p>
     <dl class="kv" id="result-kv" hidden>
-      <dt data-t="kvUboot">tewa_uboot</dt><dd class="mono" id="res-uboot"></dd>
+      <dt id="kv-lbl-1" data-t="kvUboot">tewa_uboot</dt><dd class="mono" id="res-uboot"></dd>
       <dt data-t="kvUbootSha">U-Boot SHA-256</dt><dd class="mono" id="res-uboot-sha"></dd>
-      <dt data-t="kvVols">UBI volumes</dt><dd class="mono" id="res-vols"></dd>
-      <dt data-t="kvCrc">loader uEnv CRC</dt><dd class="mono" id="res-crc"></dd>
+      <dt id="kv-lbl-3" data-t="kvVols">UBI volumes</dt><dd class="mono" id="res-vols"></dd>
+      <dt id="kv-lbl-4" data-t="kvCrc">loader uEnv CRC</dt><dd class="mono" id="res-crc"></dd>
       <dt data-t="kvBackup">Pre-flash backup</dt><dd class="mono" id="res-backup"></dd>
     </dl>
-    <p class="hint"><a href="/backup/pre-flash" data-t="preFlash">Download the pre-flash 2 MiB loader backup</a></p>
+    <p class="hint" {{TEWA_HIDDEN}}><a href="/backup/pre-flash" data-t="preFlash">Download the pre-flash 2 MiB loader backup</a></p>
+    <p class="hint" {{G3000T_HIDDEN}}>
+      <a href="/backup/pre-flash/mtd0">Download mtd0 backup</a> ·
+      <a href="/backup/pre-flash/mtd2">Download mtd2 backup</a> ·
+      <a href="/backup/pre-flash/mtd12">Download mtd12 backup</a>
+    </p>
     <div class="btn-row">
       <button id="reboot-btn" type="button" data-t="rebootBtn">Reboot router now</button>
-      <button id="rollback-btn" type="button" class="danger" data-t="rollbackBtn">Rollback loader (PEB 5 &amp; PEB 2)</button>
+      <button id="rollback-btn" type="button" class="danger" data-t="rollbackBtn">Rollback</button>
     </div>
     <p id="done-status" role="status" aria-live="polite"></p>
   </section>
@@ -126,9 +150,12 @@
   <footer><span data-t="footerText">BCM685xx pure-source stock migration utility · Zero proprietary blobs</span></footer>
 </main>
 <script>
+const boardId = document.body.dataset.board || 'tewa-1108v';
+const isG3000t = boardId === 'sony-g3000t';
+
 const words = {
   en: {
-    title: 'BCM685xx Migration Tools',
+    title: isG3000t ? 'Sony NSD-G3000T Migration Tools' : 'BCM685xx Migration Tools',
     deviceLabel: 'Device',
     kernelLabel: 'Kernel',
     wizardSteps: 'Wizard steps',
@@ -138,10 +165,13 @@ const words = {
     step3Label: '3. Done / Rollback',
     backupTitle: 'Back up stock partitions & factory data',
     backupHint: 'Download your stock MTD partitions and UBI factory volumes before migrating. Gluebi MTD mirrors are hidden automatically. Phase A creates custom UBI volumes (vol_id >= 20) first; Phase B only updates uEnv copies inside loader PEB 5 then PEB 2.',
+    backupHintG3000t: 'Download your Sony NSD-G3000T physical MTD partitions (mtd0..mtd18) and attached UBI volumes (ubi0..ubi17) before migrating. Gluebi mirrors are skipped automatically. Stock 2024 kfs_2/lib_2, flash_map, pcbasn, protect, configuration, app_data, bluetooth, and reserved_bbt are strictly write-locked.',
     mtdHeading: 'Physical MTD partitions',
     ubiHeading: 'UBI volumes (ubi0 on image)',
+    ubiHeadingG3000t: 'Attached UBI volumes (ubi0..ubi17)',
     noPartitions: 'No physical MTD partitions found.',
     noUbi: 'No UBI volumes found on ubi0.',
+    noUbiMulti: 'No attached UBI volumes found (ubi0..ubi17).',
     device: 'Device',
     name: 'Name',
     size: 'Size',
@@ -156,33 +186,43 @@ const words = {
     yes: 'yes',
     no: 'no',
     download: 'Download',
-    flashTitle: 'Upload BCM685xx U-Boot binary & migrate',
+    flashTitle: isG3000t ? 'Upload Sony NSD-G3000T U-Boot (+ optional Stage-1) & migrate' : 'Upload BCM685xx U-Boot binary & migrate',
     flashHint: 'The uploaded image is checked for size (64 KiB – 1.2 MiB), ARM64 branch entry instruction, U-Boot banner, and embedded FDT matching BCM685xx (brcm,bcm96856 / brcm,bcm6856) before anything is written.',
+    flashHintG3000t: 'The uploaded U-Boot binary is strictly checked for BCM6858 / Sony NSD-G3000T FDT (brcm,bcm96858 / sony,nsd-g3000t) and packed into filestruct_cfe.bin (vol_id=10) for cferam2 then cferam1, while kfs_1 is seeded with g3000t_env/g3000t_env_r/g3000t_mode. Optionally upload an unsecure BCM96858 Stage-1 (mtd0) image — live cfe-v, NVRAM_DATA, and all nVrAmDaT mirrors are spliced automatically.',
     imageLabel: 'U-Boot binary (u-boot.bin)',
+    stage1Label: 'Optional Stage-1 binary for mtd0 (unsecure cferom / u-boot-tpl, max 2 MiB)',
+    forceOtpLabel: 'I have verified SoC OTP is unsecure (required if /dev/otp cannot be auto-verified when flashing Stage-1)',
     keepPower: 'Do not cut power during migration. A full 2 MiB backup of loader is saved to /tmp/tewa1108v-loader-backup.bin first. Stock UBI volumes 0..18 are never modified. PEB 5 is written and 128 KiB readback-verified before PEB 2 is touched.',
+    keepPowerG3000t: 'Do not cut power during migration. Full backups of mtd0, mtd2, and mtd12 are fsynced to /tmp/g3000t-mtd{0,2,12}-backup.bin before erasing any block. Stock 2024 kfs_2/lib_2 and protect are never modified.',
     preFlash: 'Download the pre-flash 2 MiB loader backup',
     doneTitle: 'Migration complete',
     doneHint: 'Dual-boot U-Boot is installed and verified. Reboot to enter the Web recovery UI at http://192.168.1.1/ (DHCP pool 192.168.1.100–199).',
-    kvUboot: 'tewa_uboot',
+    kvUboot: isG3000t ? 'filestruct_cfe.bin' : 'tewa_uboot',
     kvUbootSha: 'U-Boot SHA-256',
-    kvVols: 'UBI volumes',
-    kvCrc: 'loader uEnv CRC',
+    kvVols: isG3000t ? 'cferam2 / cferam1' : 'UBI volumes',
+    kvCrc: isG3000t ? 'Stage-1 / NVRAM' : 'loader uEnv CRC',
     kvBackup: 'Pre-flash backup',
     rebootBtn: 'Reboot router now',
-    rollbackBtn: 'Rollback loader (PEB 5 & PEB 2)',
+    rollbackBtn: isG3000t ? 'Rollback mtd0 / mtd2 / mtd12' : 'Rollback loader (PEB 5 & PEB 2)',
     back: 'Back',
     next: 'Continue',
     migrate: 'Start migration',
-    backupConfirm: 'Have you backed up loader and the stock factory UBI volumes (bob, data, rootfs2, frwk2)?',
-    rollbackConfirm: 'Restore loader PEB 5 and PEB 2 from /tmp/tewa1108v-loader-backup.bin?',
+    backupConfirm: isG3000t
+      ? 'Have you backed up mtd0 (cferom), mtd1 (flash_map), mtd2 (cferam1), mtd12 (bootflag), mtd13 (pcbasn), and mtd14 (protect / sc_ft_data)?'
+      : 'Have you backed up loader and the stock factory UBI volumes (bob, data, rootfs2, frwk2)?',
+    rollbackConfirm: isG3000t
+      ? 'Restore mtd0, mtd2, and mtd12 from /tmp/g3000t-mtd{0,2,12}-backup.bin?'
+      : 'Restore loader PEB 5 and PEB 2 from /tmp/tewa1108v-loader-backup.bin?',
     rebootConfirm: 'Reboot the router now?',
-    working: 'Validating image, backing up loader, installing UBI volumes (Phase A), and updating PEB 5 -> PEB 2 (Phase B)…',
-    rollingBack: 'Restoring PEB 5 and PEB 2 from pre-flash backup…',
+    working: isG3000t
+      ? 'Validating image, backing up mtd0/mtd2/mtd12, updating cferam2 -> cferam1, seeding kfs_1, and flashing Stage-1 (if supplied)…'
+      : 'Validating image, backing up loader, installing UBI volumes (Phase A), and updating PEB 5 -> PEB 2 (Phase B)…',
+    rollingBack: 'Restoring pre-flash backups…',
     rebooting: 'Reboot scheduled. Wait ~30 seconds, then open http://192.168.1.1/.',
     footerText: 'BCM685xx pure-source stock migration utility · Zero proprietary blobs'
   },
   zh: {
-    title: 'BCM685xx 免拆机迁移工具',
+    title: isG3000t ? 'Sony NSD-G3000T 免拆机迁移工具' : 'BCM685xx 免拆机迁移工具',
     deviceLabel: '本机设备',
     kernelLabel: '内核版本',
     wizardSteps: '引导步骤',
@@ -192,10 +232,13 @@ const words = {
     step3Label: '3. 完成 / 回滚',
     backupTitle: '备份原厂分区与出厂数据',
     backupHint: '迁移前请先下载原厂物理 MTD 分区与 UBI 卷（已自动跳过 gluebi 镜像）。阶段 A 先创建自定义 UBI 卷（vol_id >= 20）并做 SHA-256 校验；阶段 B 再按 PEB 5 → PEB 2 顺序更新 loader 中的 uEnv。',
+    backupHintG3000t: '迁移前请下载原厂物理 MTD 分区（mtd0..mtd18）与所有挂载的 UBI 卷（ubi0..ubi17，已跳过 gluebi 镜像）。原厂 2024 kfs_2/lib_2、flash_map、pcbasn、protect、configuration、app_data、bluetooth、reserved_bbt 已强制写保护。',
     mtdHeading: '物理 MTD 分区',
     ubiHeading: 'UBI 卷（image 上的 ubi0）',
+    ubiHeadingG3000t: '已挂载的 UBI 卷（ubi0..ubi17）',
     noPartitions: '未发现物理 MTD 分区。',
     noUbi: '未发现 ubi0 卷。',
+    noUbiMulti: '未发现已挂载的 UBI 卷（ubi0..ubi17）。',
     device: '设备',
     name: '名称',
     size: '大小',
@@ -210,28 +253,38 @@ const words = {
     yes: '是',
     no: '否',
     download: '下载',
-    flashTitle: '上传 BCM685xx U-Boot 镜像并迁移',
+    flashTitle: isG3000t ? '上传 Sony NSD-G3000T U-Boot（及可选 Stage-1）并迁移' : '上传 BCM685xx U-Boot 镜像并迁移',
     flashHint: '写入前将校验镜像大小（64 KiB – 1.2 MiB）、ARM64 跳转指令、U-Boot 横幅及内嵌 BCM685xx FDT（brcm,bcm96856 / brcm,bcm6856）。',
+    flashHintG3000t: '写入前将严格校验 BCM6858 / Sony NSD-G3000T FDT（brcm,bcm96858 / sony,nsd-g3000t），打包为 filestruct_cfe.bin（vol_id=10）并按 cferam2 → cferam1 顺序写入，同时在 kfs_1 初始化 g3000t_env/g3000t_env_r/g3000t_mode。如同时上传未加密 BCM96858 Stage-1（mtd0），将自动拼接保留本机 cfe-v、主 NVRAM_DATA 及全部 nVrAmDaT 镜像！',
     imageLabel: 'U-Boot 镜像（u-boot.bin）',
+    stage1Label: '可选 mtd0 Stage-1 镜像（未加密 cferom / u-boot-tpl，最大 2 MiB）',
+    forceOtpLabel: '我已确认本机 SoC OTP 为未加密模式（当无法自动读取 /dev/otp 且刷写 Stage-1 时需勾选）',
     keepPower: '迁移期间切勿断电！写入前会先保存完整 2 MiB loader 备份至 /tmp/tewa1108v-loader-backup.bin，绝不修改原厂 UBI 卷 0..18。PEB 5 写入并完成 128 KiB 回读校验后，才会写入 PEB 2。',
+    keepPowerG3000t: '迁移期间切勿断电！擦除任何块前都会先将 mtd0、mtd2、mtd12 完整备份并 fsync 至 /tmp/g3000t-mtd{0,2,12}-backup.bin，绝不修改原厂 2024 kfs_2/lib_2 与 protect。',
     preFlash: '下载刷写前 2 MiB loader 备份',
     doneTitle: '迁移完成',
     doneHint: '双启动 U-Boot 已写入并校验通过。重启后请访问 http://192.168.1.1/（DHCP 地址池 192.168.1.100–199）。',
-    kvUboot: 'tewa_uboot',
+    kvUboot: isG3000t ? 'filestruct_cfe.bin' : 'tewa_uboot',
     kvUbootSha: 'U-Boot SHA-256',
-    kvVols: 'UBI 卷 ID',
-    kvCrc: 'loader uEnv CRC',
+    kvVols: isG3000t ? 'cferam2 / cferam1' : 'UBI 卷 ID',
+    kvCrc: isG3000t ? 'Stage-1 / NVRAM' : 'loader uEnv CRC',
     kvBackup: '刷写前备份',
     rebootBtn: '立即重启路由器',
-    rollbackBtn: '回滚 loader（PEB 5 与 PEB 2）',
+    rollbackBtn: isG3000t ? '回滚 mtd0 / mtd2 / mtd12' : '回滚 loader（PEB 5 与 PEB 2）',
     back: '返回',
     next: '继续',
     migrate: '开始迁移',
-    backupConfirm: '确认已备份 loader 以及原厂关键 UBI 卷（bob、data、rootfs2、frwk2）？',
-    rollbackConfirm: '确认从 /tmp/tewa1108v-loader-backup.bin 恢复 loader 的 PEB 5 与 PEB 2？',
+    backupConfirm: isG3000t
+      ? '确认已备份 mtd0 (cferom)、mtd1 (flash_map)、mtd2 (cferam1)、mtd12 (bootflag)、mtd13 (pcbasn) 与 mtd14 (protect / sc_ft_data)？'
+      : '确认已备份 loader 以及原厂关键 UBI 卷（bob、data、rootfs2、frwk2）？',
+    rollbackConfirm: isG3000t
+      ? '确认从 /tmp/g3000t-mtd{0,2,12}-backup.bin 恢复原厂分区？'
+      : '确认从 /tmp/tewa1108v-loader-backup.bin 恢复 loader 的 PEB 5 与 PEB 2？',
     rebootConfirm: '确认立即重启路由器？',
-    working: '正在校验镜像、备份 loader、安装 UBI 卷（阶段 A）并更新 PEB 5 → PEB 2（阶段 B）…',
-    rollingBack: '正在从刷写前备份恢复 PEB 5 与 PEB 2…',
+    working: isG3000t
+      ? '正在校验镜像、备份 mtd0/mtd2/mtd12、更新 cferam2 → cferam1、初始化 kfs_1 并刷写 Stage-1（如提供）…'
+      : '正在校验镜像、备份 loader、安装 UBI 卷（阶段 A）并更新 PEB 5 → PEB 2（阶段 B）…',
+    rollingBack: '正在从刷写前备份恢复…',
     rebooting: '已发送重启指令，请等待约 30 秒后打开 http://192.168.1.1/。',
     footerText: 'BCM685xx 纯源码原厂态免拆机迁移工具 · 零闭源二进制'
   }
@@ -345,11 +398,21 @@ form.addEventListener('submit', async event => {
     if (resp.ok && data.ok) {
       preflashWrap.hidden = false;
       doneSummary.textContent = data.message;
-      document.querySelector('#res-uboot').textContent = `vol ${data.uboot_vol_id} (${data.uboot_reserved_pebs} PEBs, ${data.uboot_size} B)`;
-      document.querySelector('#res-uboot-sha').textContent = data.uboot_sha256;
-      document.querySelector('#res-vols').textContent = `tewa_uboot=${data.uboot_vol_id}, tewa_mode=${data.mode_vol_id}, tewa_env=${data.env_vol_id}, tewa_env_r=${data.env_r_vol_id}`;
-      document.querySelector('#res-crc').textContent = `${data.old_uenv_crc} -> ${data.new_uenv_crc} (${data.new_uenv_active_bytes} B)`;
-      document.querySelector('#res-backup').textContent = `${data.backup_path} (${data.backup_sha256})`;
+      if (isG3000t) {
+        document.querySelector('#res-uboot').textContent = `${data.filestruct_cfe_size} B (sha256=${data.filestruct_cfe_sha256})`;
+        document.querySelector('#res-uboot-sha').textContent = data.uboot_sha256;
+        document.querySelector('#res-vols').textContent = `cferam2: ${data.cferam2_method} | cferam1: ${data.cferam1_method}`;
+        document.querySelector('#res-crc').textContent = data.stage1_flashed
+          ? `Stage-1 flashed (${data.stage1_sha256}), NVRAM ${data.nvram_board_id} (${data.nvram_mirrors} mirrors preserved)`
+          : `Stage-1 untouched, NVRAM ${data.nvram_board_id} (${data.nvram_mirrors} mirrors)`;
+        document.querySelector('#res-backup').textContent = `mtd0=${data.mtd0_backup_sha256.slice(0, 16)}… mtd2=${data.mtd2_backup_sha256.slice(0, 16)}… mtd12=${data.mtd12_backup_sha256.slice(0, 16)}…`;
+      } else {
+        document.querySelector('#res-uboot').textContent = `vol ${data.uboot_vol_id} (${data.uboot_reserved_pebs} PEBs, ${data.uboot_size} B)`;
+        document.querySelector('#res-uboot-sha').textContent = data.uboot_sha256;
+        document.querySelector('#res-vols').textContent = `tewa_uboot=${data.uboot_vol_id}, tewa_mode=${data.mode_vol_id}, tewa_env=${data.env_vol_id}, tewa_env_r=${data.env_r_vol_id}`;
+        document.querySelector('#res-crc').textContent = `${data.old_uenv_crc} -> ${data.new_uenv_crc} (${data.new_uenv_active_bytes} B)`;
+        document.querySelector('#res-backup').textContent = `${data.backup_path} (${data.backup_sha256})`;
+      }
       resultKv.hidden = false;
       busy = false;
       showStep(3);

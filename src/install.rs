@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
+use crate::board::BoardProfile;
 use crate::display::format_size;
 use crate::hash;
 use crate::image;
@@ -204,7 +205,7 @@ pub fn dry_run(upload: Option<&[u8]>) -> Result<String, String> {
     let mut uboot_pebs_note = None;
 
     if let Some(data) = upload {
-        let img = image::validate_uboot(data)?;
+        let img = image::validate_uboot_for_board(data, BoardProfile::Tewa1108v)?;
         out.push_str(&format!(
             "image: OK ({}, sha256={}, banner=\"{}\", model={:?})\n",
             format_size(img.size as u64),
@@ -271,7 +272,7 @@ pub fn dry_run(upload: Option<&[u8]>) -> Result<String, String> {
 
 pub fn install(upload: &[u8]) -> Result<InstallReport, String> {
     require_root()?;
-    let img = image::validate_uboot(upload)?;
+    let img = image::validate_uboot_for_board(upload, BoardProfile::Tewa1108v)?;
 
     let all_mtd = mtd::discover_partitions().map_err(|e| format!("Reading /proc/mtd failed: {e}"))?;
     let loader_part = mtd::find_loader_partition(&all_mtd)?;
@@ -293,10 +294,12 @@ pub fn install(upload: &[u8]) -> Result<InstallReport, String> {
     dev.check_eraseblock_good(PEB5_OFFSET as u64)?;
     dev.check_eraseblock_good(PEB2_OFFSET as u64)?;
 
-    let backup_sha256 = write_backup_file(BACKUP_PATH, &current)?;
-
     // Phase A: install & SHA-256 verify UBI volumes FIRST before touching loader!
+    // Save the 2 MiB loader backup right before Phase B so a Phase A failure does not
+    // prematurely surface the loader rollback button when PEB 5 / PEB 2 are untouched.
     let phase_a = ubi::install_phase_a_volumes(upload, &plan.base_env)?;
+
+    let backup_sha256 = write_backup_file(BACKUP_PATH, &current)?;
 
     // Phase B: write PEB 5 FIRST, verify full 128 KiB readback; ONLY THEN write PEB 2.
     dev.write_eraseblock(PEB5_OFFSET as u64, &plan.peb5)

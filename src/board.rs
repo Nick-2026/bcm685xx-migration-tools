@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+use std::collections::BTreeSet;
+
+/// Supported Broadcom BCM685xx target boards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoardProfile {
+    /// Tianyi TEWA-1108V (BCM68560_B1, U-Boot 2019.07 `loader` + `image` UBI).
+    Tewa1108v,
+    /// Sony NSD-G3000T / MARINER (BCM68580_B0, CFE + 19-MTD `SCFLMAPOK` layout).
+    SonyG3000t,
+}
+
+/// Physical MTD partition names that uniquely identify Sony NSD-G3000T.
+pub const G3000T_SIGNATURE_MTDS: &[&str] = &[
+    "cferom",
+    "flash_map",
+    "cferam1",
+    "kfs_1",
+    "kfs_2",
+    "bootflag",
+    "protect",
+];
+
+impl BoardProfile {
+    pub fn from_cli_str(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "tewa-1108v" | "tewa" | "bcm6856" | "bcm96856" => Ok(Self::Tewa1108v),
+            "sony-g3000t" | "g3000t" | "nsd-g3000t" | "bcm6858" | "bcm96858" => {
+                Ok(Self::SonyG3000t)
+            }
+            other => Err(format!(
+                "Unknown --board value \"{other}\"; expected \"tewa-1108v\" or \"sony-g3000t\""
+            )),
+        }
+    }
+
+    pub fn cli_id(self) -> &'static str {
+        match self {
+            Self::Tewa1108v => "tewa-1108v",
+            Self::SonyG3000t => "sony-g3000t",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Tewa1108v => "Broadcom BCM685xx (BCM68560_B1)",
+            Self::SonyG3000t => "Sony NSD-G3000T (Broadcom BCM68580_B0)",
+        }
+    }
+
+    pub fn expected_compats(self) -> &'static [&'static str] {
+        match self {
+            Self::Tewa1108v => &["brcm,bcm96856", "brcm,bcm6856", "tianyi,tewa-1108v"],
+            Self::SonyG3000t => &["brcm,bcm96858", "brcm,bcm6858", "sony,nsd-g3000t"],
+        }
+    }
+
+    pub fn expected_model_tokens(self) -> &'static [&'static str] {
+        match self {
+            Self::Tewa1108v => &["BCM6856", "TEWA-1108V"],
+            Self::SonyG3000t => &["BCM6858", "G3000T", "968580"],
+        }
+    }
+
+    /// Detect board profile from a set of physical MTD partition names.
+    pub fn detect_from_mtd_names<'a, I>(names: I) -> Option<Self>
+    where
+        I: IntoIterator<Item = &'a str>,
+    {
+        let set: BTreeSet<&str> = names.into_iter().collect();
+        if G3000T_SIGNATURE_MTDS.iter().all(|name| set.contains(name)) {
+            return Some(Self::SonyG3000t);
+        }
+        if set.contains("loader") && set.contains("image") {
+            return Some(Self::Tewa1108v);
+        }
+        None
+    }
+
+    /// Detect board profile from Device Tree `compatible` NUL-separated string bytes.
+    pub fn detect_from_dt_compat(raw: &[u8]) -> Option<Self> {
+        for entry in raw.split(|&b| b == 0) {
+            let Ok(text) = std::str::from_utf8(entry) else {
+                continue;
+            };
+            if matches!(text, "sony,nsd-g3000t" | "brcm,bcm96858" | "brcm,bcm6858") {
+                return Some(Self::SonyG3000t);
+            }
+            if matches!(text, "tianyi,tewa-1108v" | "brcm,bcm96856" | "brcm,bcm6856") {
+                return Some(Self::Tewa1108v);
+            }
+        }
+        None
+    }
+
+    /// Auto-detect the running board on Linux (or return the forced CLI override).
+    #[cfg(target_os = "linux")]
+    pub fn detect_live(forced: Option<Self>) -> Result<Self, String> {
+        if let Some(board) = forced {
+            return Ok(board);
+        }
+        if let Ok(all) = crate::mtd::discover_partitions() {
+            let physical = crate::mtd::physical_partitions(&all);
+            if let Some(board) =
+                Self::detect_from_mtd_names(physical.iter().map(|p| p.name.as_str()))
+            {
+                return Ok(board);
+            }
+        }
+        for path in [
+            "/proc/device-tree/compatible",
+            "/sys/firmware/devicetree/base/compatible",
+        ] {
+            if let Ok(raw) = std::fs::read(path)
+                && let Some(board) = Self::detect_from_dt_compat(&raw)
+            {
+                return Ok(board);
+            }
+        }
+        Err(
+            "Unable to auto-detect board from /proc/mtd or Device Tree; pass --board tewa-1108v or --board sony-g3000t"
+                .to_string(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_tewa_1108v_from_mtd_names() {
+        let names = ["wholeflash", "loader", "image"];
+        assert_eq!(
+            BoardProfile::detect_from_mtd_names(names),
+            Some(BoardProfile::Tewa1108v)
+        );
+    }
+
+    #[test]
+    fn detects_sony_g3000t_from_19_mtd_names() {
+        let names = [
+            "cferom",
+            "flash_map",
+            "cferam1",
+            "cferam2",
+            "kfs_info_1",
+            "lib_info_1",
+            "kfs_info_2",
+            "lib_info_2",
+            "kfs_1",
+            "lib_1",
+            "kfs_2",
+            "lib_2",
+            "bootflag",
+            "pcbasn",
+            "protect",
+            "configuration",
+            "app_data",
+            "bluetooth",
+            "reserved_bbt",
+        ];
+        assert_eq!(
+            BoardProfile::detect_from_mtd_names(names),
+            Some(BoardProfile::SonyG3000t)
+        );
+    }
+
+    #[test]
+    fn returns_none_for_unknown_mtd_layout() {
+        assert_eq!(
+            BoardProfile::detect_from_mtd_names(["u-boot", "kernel", "rootfs"]),
+            None
+        );
+    }
+
+    #[test]
+    fn parses_cli_board_names_and_dt_compat() {
+        assert_eq!(
+            BoardProfile::from_cli_str("tewa-1108v").unwrap(),
+            BoardProfile::Tewa1108v
+        );
+        assert_eq!(
+            BoardProfile::from_cli_str("sony-g3000t").unwrap(),
+            BoardProfile::SonyG3000t
+        );
+        assert!(BoardProfile::from_cli_str("unknown-board").is_err());
+
+        assert_eq!(
+            BoardProfile::detect_from_dt_compat(b"sony,nsd-g3000t\0brcm,bcm6858\0"),
+            Some(BoardProfile::SonyG3000t)
+        );
+        assert_eq!(
+            BoardProfile::detect_from_dt_compat(b"tianyi,tewa-1108v\0brcm,bcm6856\0"),
+            Some(BoardProfile::Tewa1108v)
+        );
+    }
+}

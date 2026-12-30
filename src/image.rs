@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+use crate::board::BoardProfile;
 use crate::display::format_size;
 use crate::dtb;
 use crate::hash;
@@ -16,8 +17,10 @@ pub const EXPECTED_COMPATS: &[&str] = &[
     "brcm,bcm6858",
     "brcm,bcm96855",
     "brcm,bcm6855",
+    "sony,nsd-g3000t",
+    "tianyi,tewa-1108v",
 ];
-pub const EXPECTED_MODEL_TOKENS: &[&str] = &["BCM685", "TEWA-1108V"];
+pub const EXPECTED_MODEL_TOKENS: &[&str] = &["BCM685", "TEWA-1108V", "G3000T"];
 
 #[derive(Debug, Clone)]
 pub struct ValidatedImage {
@@ -50,7 +53,12 @@ fn find_banner(data: &[u8]) -> Option<String> {
     None
 }
 
-pub fn validate_uboot(data: &[u8]) -> Result<ValidatedImage, String> {
+fn validate_uboot_inner(
+    data: &[u8],
+    allowed_compats: &[&str],
+    allowed_models: &[&str],
+    board_label: &str,
+) -> Result<ValidatedImage, String> {
     if data.len() < MIN_UBOOT_SIZE || data.len() > MAX_UBOOT_SIZE {
         return Err(format!(
             "Invalid U-Boot size: {} ({} bytes); expected between {} and {} ({} bytes)",
@@ -73,6 +81,7 @@ pub fn validate_uboot(data: &[u8]) -> Result<ValidatedImage, String> {
         .ok_or_else(|| "Image does not contain a valid \"U-Boot \" banner string".to_string())?;
 
     let mut matched = None;
+    let mut seen_compats = Vec::new();
     for fdt in dtb::find_all(data) {
         let model = dtb::model(fdt).map(ToString::to_string);
         let compat: Vec<String> = dtb::compatible(fdt)
@@ -80,12 +89,13 @@ pub fn validate_uboot(data: &[u8]) -> Result<ValidatedImage, String> {
             .into_iter()
             .map(ToString::to_string)
             .collect();
+        seen_compats.extend(compat.iter().cloned());
         let has_compat = compat
             .iter()
-            .any(|c| EXPECTED_COMPATS.iter().any(|e| c == e));
+            .any(|c| allowed_compats.iter().any(|e| c == e));
         let has_model = model
             .as_deref()
-            .is_some_and(|m| EXPECTED_MODEL_TOKENS.iter().any(|tok| m.contains(tok)));
+            .is_some_and(|m| allowed_models.iter().any(|tok| m.contains(tok)));
         if has_compat || has_model {
             matched = Some((model, compat));
             break;
@@ -93,9 +103,17 @@ pub fn validate_uboot(data: &[u8]) -> Result<ValidatedImage, String> {
     }
 
     let (model, compatible) = matched.ok_or_else(|| {
-        format!(
-            "No embedded FDT (0xd00dfeed) matched BCM685xx compatible ({EXPECTED_COMPAT}) or model token"
-        )
+        let expected = allowed_compats.join(" / ");
+        if seen_compats.is_empty() {
+            format!(
+                "No embedded FDT (0xd00dfeed) matched {board_label} compatible ({expected}) or model token"
+            )
+        } else {
+            format!(
+                "Embedded FDT compatible [{}] does not match target board {board_label} (expected {expected}); refusing cross-board U-Boot image",
+                seen_compats.join(", ")
+            )
+        }
     })?;
 
     Ok(ValidatedImage {
@@ -105,6 +123,22 @@ pub fn validate_uboot(data: &[u8]) -> Result<ValidatedImage, String> {
         model,
         compatible,
     })
+}
+
+/// Validates a U-Boot binary against any supported BCM685xx FDT (preserved for backwards compatibility).
+pub fn validate_uboot(data: &[u8]) -> Result<ValidatedImage, String> {
+    validate_uboot_inner(data, EXPECTED_COMPATS, EXPECTED_MODEL_TOKENS, "BCM685xx")
+}
+
+/// Strictly validates a U-Boot binary against a specific target board so cross-board images
+/// (e.g., TEWA-1108V `bcm96856` on Sony NSD-G3000T `bcm96858` or vice versa) are always rejected.
+pub fn validate_uboot_for_board(data: &[u8], board: BoardProfile) -> Result<ValidatedImage, String> {
+    validate_uboot_inner(
+        data,
+        board.expected_compats(),
+        board.expected_model_tokens(),
+        board.display_name(),
+    )
 }
 
 #[cfg(test)]
@@ -161,5 +195,23 @@ mod tests {
     fn rejects_wrong_board_fdt() {
         let img = synthetic_uboot("Youhua PT1500-H10", &["youhua,pt1500", "realtek,rtl9617c"]);
         assert!(validate_uboot(&img).is_err());
+    }
+
+    #[test]
+    fn enforces_strict_per_board_fdt_compatibility() {
+        let tewa = synthetic_uboot(
+            "TEWA-1108V (Broadcom BCM68560_B1)",
+            &["tianyi,tewa-1108v", "brcm,bcm96856", "brcm,bcm6856"],
+        );
+        let g3000t = synthetic_uboot(
+            "Sony NSD-G3000T (Broadcom BCM68580_B0)",
+            &["sony,nsd-g3000t", "brcm,bcm96858", "brcm,bcm6858"],
+        );
+
+        assert!(validate_uboot_for_board(&tewa, BoardProfile::Tewa1108v).is_ok());
+        assert!(validate_uboot_for_board(&tewa, BoardProfile::SonyG3000t).is_err());
+
+        assert!(validate_uboot_for_board(&g3000t, BoardProfile::SonyG3000t).is_ok());
+        assert!(validate_uboot_for_board(&g3000t, BoardProfile::Tewa1108v).is_err());
     }
 }

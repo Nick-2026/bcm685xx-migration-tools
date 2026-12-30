@@ -24,14 +24,23 @@ const fn make_crc32_table() -> [u32; 256] {
 
 const CRC32_TABLE: [u32; 256] = make_crc32_table();
 
-/// IEEE 802.3 CRC32 (matches U-Boot `crc32()` and zlib `crc32`).
-pub fn crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xffff_ffffu32;
+/// Broadcom / Linux UBI raw reflected IEEE 802.3 CRC-32 update (no final XOR).
+pub fn bcm_crc32_update(mut crc: u32, data: &[u8]) -> u32 {
     for &byte in data {
         let index = ((crc ^ u32::from(byte)) & 0xff) as usize;
         crc = (crc >> 8) ^ CRC32_TABLE[index];
     }
-    !crc
+    crc
+}
+
+/// Broadcom CFE / NVRAM / filestruct / UBI CRC-32 (`init = 0xffffffff`, NO final XOR).
+pub fn bcm_crc32(data: &[u8]) -> u32 {
+    bcm_crc32_update(0xffff_ffffu32, data)
+}
+
+/// IEEE 802.3 CRC32 (matches U-Boot `crc32()` and zlib `crc32`).
+pub fn crc32(data: &[u8]) -> u32 {
+    !bcm_crc32(data)
 }
 
 const SHA256_K: [u32; 64] = [
@@ -210,6 +219,12 @@ mod tests {
     fn crc32_matches_ieee_vector() {
         assert_eq!(crc32(b""), 0x0000_0000);
         assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
+        assert_eq!(bcm_crc32(b""), 0xffff_ffff);
+        assert_eq!(bcm_crc32(b"123456789"), !0xcbf4_3926);
+        assert_eq!(
+            bcm_crc32_update(bcm_crc32_update(0xffff_ffff, b"1234"), b"56789"),
+            bcm_crc32(b"123456789")
+        );
     }
 
     #[test]

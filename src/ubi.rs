@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -157,9 +159,29 @@ pub struct UbiVolume {
     pub path: PathBuf,
 }
 
+#[derive(Debug, Clone)]
+pub struct UbiDeviceInfo {
+    pub dev_index: u32,
+    pub dev_path: PathBuf,
+    pub info: UbiInfo,
+    pub volumes: Vec<UbiVolume>,
+}
+
+pub const G3000T_RECOMMENDED_UBI_VOLS: &[&str] = &[
+    "sc_ft_data",
+    "settings",
+    "filestruct_cfe.bin",
+    "filestruct_full.bin",
+    "sc_app_data",
+];
+
 impl UbiVolume {
     pub fn is_recommended_backup(&self) -> bool {
         STOCK_BACKUP_VOL_NAMES.contains(&self.name.as_str())
+    }
+
+    pub fn is_recommended_g3000t_backup(&self) -> bool {
+        G3000T_RECOMMENDED_UBI_VOLS.contains(&self.name.as_str())
     }
 }
 
@@ -186,29 +208,103 @@ fn read_sysfs_string(dir: &Path, name: &str) -> io::Result<String> {
     Ok(text.trim().to_string())
 }
 
-pub fn discover_ubi0() -> Result<(UbiInfo, Vec<UbiVolume>), String> {
-    let base = Path::new(UBI_SYSFS_DIR);
-    if !base.exists() {
-        return Err(format!("{UBI_SYSFS_DIR} not found; is ubi0 attached?"));
+/// Read the UBI device logical eraseblock size from sysfs.
+///
+/// Linux `drivers/mtd/ubi/build.c` exports `ubi->leb_size` under the attribute
+/// name `eraseblock_size` (`/sys/class/ubi/ubiN/eraseblock_size`), NOT `leb_size`.
+fn read_sysfs_leb_size(base: &Path, dev_index: u32) -> Result<u64, String> {
+    match read_sysfs_u64(base, "eraseblock_size") {
+        Ok(v) => Ok(v),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => read_sysfs_u64(base, "leb_size")
+            .map_err(|_| format!("Reading ubi{dev_index} eraseblock_size failed: {e}")),
+        Err(e) => Err(format!("Reading ubi{dev_index} eraseblock_size failed: {e}")),
     }
-    let leb_size = read_sysfs_u64(base, "leb_size")
-        .map_err(|e| format!("Reading ubi0 leb_size failed: {e}"))?;
-    let avail_eraseblocks = read_sysfs_u64(base, "avail_eraseblocks")
-        .map_err(|e| format!("Reading ubi0 avail_eraseblocks failed: {e}"))?;
-    let total_eraseblocks = read_sysfs_u64(base, "total_eraseblocks")
-        .map_err(|e| format!("Reading ubi0 total_eraseblocks failed: {e}"))?;
-    let bad_peb_count = read_sysfs_u64(base, "bad_peb_count").unwrap_or(0);
-    let mtd_num = read_sysfs_u64(base, "mtd_num").ok().map(|v| v as u32);
+}
 
+fn parse_sysfs_dev_num(text: &str) -> Result<(u32, u32), String> {
+    let (maj_s, min_s) = text
+        .trim()
+        .split_once(':')
+        .ok_or_else(|| format!("Invalid sysfs dev number \"{}\" (expected major:minor)", text.trim()))?;
+    let major = maj_s
+        .trim()
+        .parse::<u32>()
+        .map_err(|e| format!("Invalid major number \"{maj_s}\": {e}"))?;
+    let minor = min_s
+        .trim()
+        .parse::<u32>()
+        .map_err(|e| format!("Invalid minor number \"{min_s}\": {e}"))?;
+    Ok((major, minor))
+}
+
+/// Ensure a UBI character device node (e.g. `/dev/ubi0` or `/dev/ubi0_20`) exists.
+/// Stock Broadcom Linux 4.19 firmwares often use a static `/dev` without automatic
+/// `devtmpfs`/`mdev` hotplug for newly created UBI volumes, so fall back to `mknod`
+/// using the kernel-published `<major>:<minor>` in `/sys/class/ubi/.../dev`.
+fn ensure_ubi_char_node(dev_path: &Path, sysfs_dir: &Path) -> Result<(), String> {
+    if dev_path.exists() {
+        return Ok(());
+    }
+    let dev_str = read_sysfs_string(sysfs_dir, "dev").map_err(|e| {
+        format!(
+            "Reading {} failed while creating {}: {e}",
+            sysfs_dir.join("dev").display(),
+            dev_path.display()
+        )
+    })?;
+    let (major, minor) = parse_sysfs_dev_num(&dev_str)?;
+    let c_path = CString::new(dev_path.as_os_str().as_bytes())
+        .map_err(|_| format!("Invalid device path {}", dev_path.display()))?;
+    let dev_t = libc::makedev(major, minor);
+    let rc = unsafe { libc::mknod(c_path.as_ptr(), libc::S_IFCHR | 0o600, dev_t) };
+    if rc < 0 {
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::EEXIST) {
+            return Err(format!(
+                "mknod {} ({major}:{minor}) failed: {err}",
+                dev_path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Ensure `/dev/ubi{dev_index}_{vol_id}` exists (falling back to `mknod` from sysfs `dev`).
+pub fn ensure_vol_node(dev_index: u32, vol_id: i32) -> Result<PathBuf, String> {
+    let path = PathBuf::from(format!("/dev/ubi{dev_index}_{vol_id}"));
+    let sysfs_dir = PathBuf::from(format!("/sys/class/ubi/ubi{dev_index}_{vol_id}"));
+    if !path.exists() {
+        ensure_ubi_char_node(&path, &sysfs_dir)?;
+    }
+    Ok(path)
+}
+
+fn discover_ubi_in(sysfs_root: &Path, dev_index: u32) -> Result<(UbiInfo, Vec<UbiVolume>), String> {
+    let base = sysfs_root.join(format!("ubi{dev_index}"));
+    if !base.exists() {
+        return Err(format!(
+            "{} not found; is ubi{dev_index} attached?",
+            base.display()
+        ));
+    }
+    let leb_size = read_sysfs_leb_size(&base, dev_index)?;
+    let avail_eraseblocks = read_sysfs_u64(&base, "avail_eraseblocks")
+        .map_err(|e| format!("Reading ubi{dev_index} avail_eraseblocks failed: {e}"))?;
+    let total_eraseblocks = read_sysfs_u64(&base, "total_eraseblocks")
+        .map_err(|e| format!("Reading ubi{dev_index} total_eraseblocks failed: {e}"))?;
+    let bad_peb_count = read_sysfs_u64(&base, "bad_peb_count").unwrap_or(0);
+    let mtd_num = read_sysfs_u64(&base, "mtd_num").ok().map(|v| v as u32);
+
+    let prefix = format!("ubi{dev_index}_");
     let mut volumes = Vec::new();
-    let entries = fs::read_dir("/sys/class/ubi")
-        .map_err(|e| format!("Reading /sys/class/ubi failed: {e}"))?;
+    let entries = fs::read_dir(sysfs_root)
+        .map_err(|e| format!("Reading {} failed: {e}", sysfs_root.display()))?;
     for entry in entries.flatten() {
         let fname = entry.file_name();
         let Some(fname_str) = fname.to_str() else {
             continue;
         };
-        let Some(suffix) = fname_str.strip_prefix("ubi0_") else {
+        let Some(suffix) = fname_str.strip_prefix(&prefix) else {
             continue;
         };
         let Ok(vol_id) = suffix.parse::<i32>() else {
@@ -227,7 +323,7 @@ pub fn discover_ubi0() -> Result<(UbiInfo, Vec<UbiVolume>), String> {
             vol_type,
             data_bytes,
             reserved_ebs,
-            path: PathBuf::from(format!("/dev/ubi0_{vol_id}")),
+            path: PathBuf::from(format!("/dev/ubi{dev_index}_{vol_id}")),
         });
     }
     volumes.sort_by_key(|v| v.vol_id);
@@ -242,6 +338,143 @@ pub fn discover_ubi0() -> Result<(UbiInfo, Vec<UbiVolume>), String> {
         },
         volumes,
     ))
+}
+
+pub fn discover_ubi(dev_index: u32) -> Result<(UbiInfo, Vec<UbiVolume>), String> {
+    discover_ubi_in(Path::new("/sys/class/ubi"), dev_index)
+}
+
+pub fn discover_ubi0() -> Result<(UbiInfo, Vec<UbiVolume>), String> {
+    discover_ubi(UBI_DEV_INDEX)
+}
+
+/// Discover all attached UBI devices (`/sys/class/ubi/ubi0`..`ubiN`) and their volumes.
+pub fn discover_all_ubi() -> Result<Vec<UbiDeviceInfo>, String> {
+    let entries = match fs::read_dir("/sys/class/ubi") {
+        Ok(e) => e,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("Reading /sys/class/ubi failed: {e}")),
+    };
+    let mut indices = Vec::new();
+    for entry in entries.flatten() {
+        let fname = entry.file_name();
+        let Some(s) = fname.to_str() else {
+            continue;
+        };
+        let Some(rest) = s.strip_prefix("ubi") else {
+            continue;
+        };
+        if rest.is_empty() || !rest.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        if let Ok(idx) = rest.parse::<u32>() {
+            indices.push(idx);
+        }
+    }
+    indices.sort_unstable();
+    indices.dedup();
+
+    let mut out = Vec::new();
+    for dev_index in indices {
+        if let Ok((info, volumes)) = discover_ubi(dev_index) {
+            out.push(UbiDeviceInfo {
+                dev_index,
+                dev_path: PathBuf::from(format!("/dev/ubi{dev_index}")),
+                info,
+                volumes,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Check if any volume on `ubi{dev_index}` (including `ubiblock` or `gluebi` mounts) is currently mounted.
+pub fn is_ubi_device_mounted(dev_index: u32) -> bool {
+    let Ok(mounts) = fs::read_to_string("/proc/mounts") else {
+        return false;
+    };
+    let prefix1 = format!("ubi{dev_index}_");
+    let prefix2 = format!("ubi{dev_index}:");
+    let prefix3 = format!("/dev/ubi{dev_index}_");
+    let prefix4 = format!("/dev/ubiblock{dev_index}_");
+    mounts.lines().any(|line| {
+        let src = line.split_whitespace().next().unwrap_or("");
+        src.starts_with(&prefix1)
+            || src.starts_with(&prefix2)
+            || src.starts_with(&prefix3)
+            || src.starts_with(&prefix4)
+    })
+}
+
+/// Detach an attached UBI device `ubi{dev_index}` via `/dev/ubi_ctrl` (`UBI_IOCDET`).
+pub fn detach_ubi_device(dev_index: u32) -> Result<(), String> {
+    if is_ubi_device_mounted(dev_index) {
+        return Err(format!(
+            "Refusing to detach ubi{dev_index}: one or more volumes are currently mounted"
+        ));
+    }
+    let ctrl = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/ubi_ctrl")
+        .map_err(|e| format!("Opening /dev/ubi_ctrl failed: {e}"))?;
+    let ubi_num = dev_index as i32;
+    let cmd = iow(UBI_IOC_MAGIC, 65, std::mem::size_of::<i32>());
+    let rc = unsafe { libc::ioctl(ctrl.as_raw_fd(), cmd, &ubi_num) };
+    if rc < 0 {
+        return Err(format!(
+            "UBI_IOCDET (ubi{dev_index}) failed: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+/// Update an already-existing volume `/dev/ubi{dev_index}_{vol_id}` atomically via `UBI_IOCVOLUP`
+/// and readback SHA-256 verify it. Used for Sony G3000T `cferam1`/`cferam2` (`vol_id=10`) when attached.
+pub fn update_existing_vol_and_verify(
+    dev_index: u32,
+    vol_id: i32,
+    name: &str,
+    data: &[u8],
+) -> Result<String, String> {
+    let path = PathBuf::from(format!("/dev/ubi{dev_index}_{vol_id}"));
+    let sysfs_dir = PathBuf::from(format!("/sys/class/ubi/ubi{dev_index}_{vol_id}"));
+    if !path.exists() {
+        ensure_ubi_char_node(&path, &sysfs_dir)?;
+    }
+    if !path.exists() {
+        return Err(format!("UBI volume node {} does not exist", path.display()));
+    }
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("Opening {} failed: {e}", path.display()))?;
+    let update_len = data.len() as i64;
+    let cmd = iow(UBI_VOL_IOC_MAGIC, 0, std::mem::size_of::<i64>());
+    let rc = unsafe { libc::ioctl(file.as_raw_fd(), cmd, &update_len) };
+    if rc < 0 {
+        return Err(format!(
+            "UBI_IOCVOLUP ({name}, ubi{dev_index}_{vol_id}, len={update_len}) failed: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    file.write_all(data)
+        .map_err(|e| format!("Writing UBI volume {name} failed: {e}"))?;
+    file.flush()
+        .map_err(|e| format!("Flushing UBI volume {name} failed: {e}"))?;
+    drop(file);
+
+    let expected_sha = hash::sha256_hex(data);
+    let actual_sha = sha256_volume(&path, data.len() as u64)
+        .map_err(|e| format!("Readback SHA-256 on {} failed: {e}", path.display()))?;
+    if actual_sha != expected_sha {
+        return Err(format!(
+            "UBI volume {name} (ubi{dev_index}_{vol_id}) readback SHA-256 mismatch: expected {expected_sha}, got {actual_sha}"
+        ));
+    }
+    Ok(actual_sha)
 }
 
 pub fn assert_safe_vol_id(vol_id: i32, context: &str) -> Result<(), String> {
@@ -297,6 +530,10 @@ fn fill_name(dst: &mut [u8; UBI_MAX_VOLUME_NAME + 1], name: &str) -> Result<i16,
 }
 
 fn open_ubi_ctrl() -> Result<File, String> {
+    let dev_path = Path::new(UBI_DEV_PATH);
+    if !dev_path.exists() {
+        ensure_ubi_char_node(dev_path, Path::new(UBI_SYSFS_DIR))?;
+    }
     OpenOptions::new()
         .read(true)
         .write(true)
@@ -370,7 +607,18 @@ fn rnvol(ctrl: &File, renames: &[(i32, &str)]) -> Result<(), String> {
 
 fn wait_for_vol_node(vol_id: i32) -> Result<PathBuf, String> {
     let path = PathBuf::from(format!("/dev/ubi0_{vol_id}"));
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let sysfs_dir = PathBuf::from(format!("/sys/class/ubi/ubi0_{vol_id}"));
+    let hotplug_deadline = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < hotplug_deadline {
+        if path.exists() {
+            return Ok(path);
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    if !path.exists() && sysfs_dir.join("dev").exists() {
+        ensure_ubi_char_node(&path, &sysfs_dir)?;
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
         if path.exists() {
             return Ok(path);
@@ -632,5 +880,45 @@ mod tests {
         let list = vec![vol(0, "apps"), vol(20, "tewa_uboot"), vol(25, "other")];
         assert_eq!(choose_free_vol_id(&list, 25, 25).unwrap(), 26);
         assert_eq!(choose_free_vol_id(&[vol(0, "apps")], 20, 20).unwrap(), 20);
+    }
+
+    #[test]
+    fn discovers_ubi_from_linux_eraseblock_size_sysfs() {
+        let root = std::env::temp_dir().join(format!(
+            "bcm685xx_ubi_sysfs_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let ubi0 = root.join("ubi0");
+        let vol0 = root.join("ubi0_0");
+        fs::create_dir_all(&ubi0).unwrap();
+        fs::create_dir_all(&vol0).unwrap();
+        // Real Linux drivers/mtd/ubi/build.c exposes `eraseblock_size` (never `leb_size`).
+        fs::write(ubi0.join("eraseblock_size"), "126976\n").unwrap();
+        fs::write(ubi0.join("avail_eraseblocks"), "420\n").unwrap();
+        fs::write(ubi0.join("total_eraseblocks"), "2020\n").unwrap();
+        fs::write(ubi0.join("bad_peb_count"), "2\n").unwrap();
+        fs::write(ubi0.join("mtd_num"), "2\n").unwrap();
+        fs::write(vol0.join("name"), "apps\n").unwrap();
+        fs::write(vol0.join("type"), "dynamic\n").unwrap();
+        fs::write(vol0.join("data_bytes"), "1048576\n").unwrap();
+        fs::write(vol0.join("reserved_ebs"), "10\n").unwrap();
+
+        let (info, vols) = discover_ubi_in(&root, 0).unwrap();
+        assert_eq!(info.leb_size, 126_976);
+        assert_eq!(info.avail_eraseblocks, 420);
+        assert_eq!(info.total_eraseblocks, 2020);
+        assert_eq!(info.bad_peb_count, 2);
+        assert_eq!(info.mtd_num, Some(2));
+        assert_eq!(vols.len(), 1);
+        assert_eq!(vols[0].name, "apps");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parses_sysfs_dev_major_minor() {
+        assert_eq!(parse_sysfs_dev_num("249:21\n").unwrap(), (249, 21));
+        assert!(parse_sysfs_dev_num("invalid").is_err());
     }
 }

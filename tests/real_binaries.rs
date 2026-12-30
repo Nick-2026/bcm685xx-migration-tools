@@ -11,7 +11,7 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
-use bcm685xx_migration_tools::{hash, image, uenv};
+use bcm685xx_migration_tools::{filestruct, g3000t, hash, image, uenv};
 
 fn env_path(var: &str) -> Option<PathBuf> {
     let val = env::var(var).ok()?;
@@ -196,4 +196,51 @@ fn validates_real_dualboot_uboot_and_rejects_bogus_images() {
     let mut too_big = data;
     too_big.resize(image::MAX_UBOOT_SIZE + 1, 0);
     assert!(image::validate_uboot(&too_big).is_err());
+}
+
+#[test]
+fn parses_and_rebuilds_real_g3000t_filestruct_and_mtd0_if_configured() {
+    if let Some(cfe_path) = env_path("BCM685XX_TEST_G3000T_FILESTRUCT_CFE") {
+        let raw = fs::read(&cfe_path).expect("read filestruct_cfe.bin");
+        let entries = filestruct::parse_filestruct(&raw).expect("parse filestruct_cfe.bin");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "cferam.000");
+        let rebuilt = filestruct::build_filestruct_cfe(&entries[0].data).unwrap();
+        assert_eq!(rebuilt, raw, "filestruct_cfe.bin rebuild must match byte-for-byte");
+    }
+
+    if let Some(full_path) = env_path("BCM685XX_TEST_G3000T_FILESTRUCT_FULL") {
+        let raw = fs::read(&full_path).expect("read filestruct_full.bin");
+        let entries = filestruct::parse_filestruct(&raw).expect("parse filestruct_full.bin");
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].name, "96858.dtb");
+        assert_eq!(entries[1].name, "nocomprlist");
+        assert_eq!(entries[2].name, "vmlinux.lz");
+        let refs: Vec<(&str, &[u8])> = entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.data.as_slice()))
+            .collect();
+        let rebuilt = filestruct::build_filestruct(&refs).unwrap();
+        assert_eq!(rebuilt, raw, "filestruct_full.bin rebuild must match byte-for-byte");
+        let (hdr, _stream) = filestruct::parse_vmlinux_lz(&entries[2].data).unwrap();
+        assert_eq!(hdr.load_addr, filestruct::G3000T_VMLINUX_LOAD_ADDR);
+        assert_eq!(hdr.entry_point, filestruct::G3000T_VMLINUX_LOAD_ADDR);
+        assert_eq!(hdr.comp_type, 0);
+    }
+
+    if let Some(mtd0_path) = env_path("BCM685XX_TEST_G3000T_MTD0") {
+        let raw = fs::read(&mtd0_path).expect("read g3000t mtd0");
+        let mtd0 = &raw[..g3000t::MTD0_SIZE];
+        let scan = g3000t::scan_mtd0_nvram(mtd0);
+        let nv = scan.primary.as_ref().expect("primary NVRAM_DATA @ 0x10580");
+        assert!(nv.crc_valid());
+        assert_eq!(nv.version, 6);
+        assert_eq!(nv.board_id, "968580XREF");
+        assert_eq!(scan.mirror_offsets, g3000t::CANONICAL_NVRAM_MIRRORS);
+        let sbi = g3000t::find_sbi_header(mtd0).expect("SBI header in mtd0");
+        assert_eq!(sbi.offset, g3000t::SBI_PRIMARY_OFFSET);
+        let (prepared, plan) = g3000t::prepare_stage1_mtd0(mtd0, mtd0).unwrap();
+        assert_eq!(prepared, mtd0);
+        assert_eq!(plan.mirrors_updated, g3000t::CANONICAL_NVRAM_MIRRORS);
+    }
 }
