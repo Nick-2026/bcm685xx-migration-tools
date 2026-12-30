@@ -20,7 +20,7 @@ mod linux_app {
 
     use bcm685xx_migration_tools::board::BoardProfile;
     use bcm685xx_migration_tools::g3000t::{self, BootflagAction};
-    use bcm685xx_migration_tools::{display, install, mtd, ubi};
+    use bcm685xx_migration_tools::{display, hg_udp_rescue, install, mtd, ubi};
 
     const INDEX_HTML: &str = include_str!("index.html");
     /// Large enough for G3000T Stage-1 (2 MiB) + Stage-2 U-Boot (1.2 MiB) multipart form.
@@ -77,6 +77,35 @@ mod linux_app {
             stage1: Option<PathBuf>,
             force_otp_unverified: bool,
             no_reboot: bool,
+        },
+        InstallHgStage1 {
+            uboot: PathBuf,
+            openwrt: PathBuf,
+            factory: PathBuf,
+            trial_once: bool,
+            no_reboot: bool,
+        },
+        InstallHgFull {
+            uboot: PathBuf,
+            openwrt: PathBuf,
+            factory: PathBuf,
+            no_reboot: bool,
+        },
+        GenFinalLoader {
+            input: PathBuf,
+            output: PathBuf,
+        },
+        SetModeCookie {
+            cookie: u32,
+            label: &'static str,
+        },
+        RescueHgUdp {
+            mode: String,
+            loader: Option<PathBuf>,
+            target: String,
+            hwcfg: u32,
+            rounds: u32,
+            delay_ms: u64,
         },
         Uninstall {
             board: Option<BoardProfile>,
@@ -141,8 +170,11 @@ mod linux_app {
             } else {
                 "<span class=\"no\" data-t=\"no\">no</span>"
             };
-            let badge = if board == BoardProfile::SonyG3000t
-                && g3000t::is_recommended_backup_mtd(&p.name)
+            let badge = if (board == BoardProfile::SonyG3000t
+                && g3000t::is_recommended_backup_mtd(&p.name))
+                || (board == BoardProfile::FiberhomeHg5382a3
+                    && matches!(p.name.as_str(), "loader" | "factory"))
+                || (board == BoardProfile::Tewa1108v && p.name == "loader")
             {
                 " <span class=\"badge\" data-t=\"recommended\">Recommended</span>"
             } else {
@@ -311,7 +343,7 @@ mod linux_app {
         let kernel = install::kernel_release().unwrap_or_else(|| "unknown".to_string());
 
         let (ubi_table, preflash_exists, g3000t_hidden, tewa_hidden) = match board {
-            BoardProfile::Tewa1108v => {
+            BoardProfile::Tewa1108v | BoardProfile::FiberhomeHg5382a3 => {
                 let volumes = ubi::discover_ubi0().map(|(_, v)| v).unwrap_or_default();
                 (
                     ubi_table_html(&volumes),
@@ -353,7 +385,7 @@ mod linux_app {
         let partitions = mtd::discover_partitions().unwrap_or_default();
         let physical_mtd_count = mtd::physical_partitions(&partitions).len();
         let (ubi_avail_pebs, ubi_volume_count, backup_exists) = match board {
-            BoardProfile::Tewa1108v => {
+            BoardProfile::Tewa1108v | BoardProfile::FiberhomeHg5382a3 => {
                 let (avail, count) = match ubi::discover_ubi0() {
                     Ok((info, vols)) => (Some(info.avail_eraseblocks), vols.len()),
                     Err(_) => (None, 0),
@@ -453,7 +485,9 @@ mod linux_app {
 
     async fn download_pre_flash(State(state): State<Arc<AppState>>) -> Response {
         let (path, fname) = match state.board {
-            BoardProfile::Tewa1108v => (install::BACKUP_PATH, install::backup_filename()),
+            BoardProfile::Tewa1108v | BoardProfile::FiberhomeHg5382a3 => {
+                (install::BACKUP_PATH, install::backup_filename(state.board))
+            }
             BoardProfile::SonyG3000t => (
                 g3000t::G3000T_MTD0_BACKUP_PATH,
                 "g3000t-mtd0-backup.bin".to_string(),
@@ -652,8 +686,10 @@ mod linux_app {
 
         let board = state.board;
         let resp = match board {
-            BoardProfile::Tewa1108v => {
-                let res = tokio::task::spawn_blocking(move || install::install(&upload)).await;
+            BoardProfile::Tewa1108v | BoardProfile::FiberhomeHg5382a3 => {
+                let res =
+                    tokio::task::spawn_blocking(move || install::install_for_board(board, &upload))
+                        .await;
                 match res {
                     Ok(Ok(report)) => {
                         let mut r = Json(report).into_response();
@@ -704,7 +740,7 @@ mod linux_app {
             );
         }
         let resp = match state.board {
-            BoardProfile::Tewa1108v => {
+            BoardProfile::Tewa1108v | BoardProfile::FiberhomeHg5382a3 => {
                 let res = tokio::task::spawn_blocking(install::rollback).await;
                 match res {
                     Ok(Ok(report)) => {
@@ -779,6 +815,15 @@ mod linux_app {
         json_message(StatusCode::OK, true, "Reboot scheduled")
     }
 
+    fn parse_u32_hex_or_dec(s: &str) -> Result<u32, String> {
+        if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+            u32::from_str_radix(hex, 16).map_err(|_| format!("Invalid hex integer: {s}"))
+        } else {
+            s.parse::<u32>()
+                .map_err(|_| format!("Invalid integer: {s}"))
+        }
+    }
+
     fn parse_args() -> Result<Command, String> {
         let mut listen = "0.0.0.0:3333".to_string();
         let mut board: Option<BoardProfile> = None;
@@ -786,6 +831,19 @@ mod linux_app {
         let mut dry_run = false;
         let mut uninstall = false;
         let mut install_path: Option<PathBuf> = None;
+        let mut hg_stage1_uboot: Option<PathBuf> = None;
+        let mut hg_full_uboot: Option<PathBuf> = None;
+        let mut openwrt_path: Option<PathBuf> = None;
+        let mut factory_path: Option<PathBuf> = None;
+        let mut trial_once = false;
+        let mut gen_final_loader: Option<(PathBuf, PathBuf)> = None;
+        let mut mode_cookie: Option<(u32, &'static str)> = None;
+        let mut rescue_hg_udp_mode: Option<String> = None;
+        let mut rescue_loader_path: Option<PathBuf> = None;
+        let mut rescue_target = hg_udp_rescue::FHBD_DEFAULT_TARGET.to_string();
+        let mut rescue_hwcfg = hg_udp_rescue::FHBD_HWCFG_HG5382A3;
+        let mut rescue_rounds = 3u32;
+        let mut rescue_delay_ms = 3u64;
         let mut stage1_path: Option<PathBuf> = None;
         let mut force_otp_unverified = false;
         let mut no_reboot = false;
@@ -800,9 +858,9 @@ mod linux_app {
                         .ok_or_else(|| "--listen requires <addr:port>".to_string())?;
                 }
                 "--board" => {
-                    let b = args
-                        .next()
-                        .ok_or_else(|| "--board requires <tewa-1108v|sony-g3000t>".to_string())?;
+                    let b = args.next().ok_or_else(|| {
+                        "--board requires <tewa-1108v|fiberhome-hg5382a3|sony-g3000t>".to_string()
+                    })?;
                     board = Some(BoardProfile::from_cli_str(&b)?);
                 }
                 "--check" => check = true,
@@ -812,6 +870,82 @@ mod linux_app {
                         .next()
                         .ok_or_else(|| "--install requires <u-boot.bin>".to_string())?;
                     install_path = Some(PathBuf::from(p));
+                }
+                "--install-hg-stage1" => {
+                    let p = args
+                        .next()
+                        .ok_or_else(|| "--install-hg-stage1 requires <u-boot.bin>".to_string())?;
+                    hg_stage1_uboot = Some(PathBuf::from(p));
+                }
+                "--install-hg-full" => {
+                    let p = args
+                        .next()
+                        .ok_or_else(|| "--install-hg-full requires <u-boot.bin>".to_string())?;
+                    hg_full_uboot = Some(PathBuf::from(p));
+                }
+                "--openwrt" => {
+                    let p = args
+                        .next()
+                        .ok_or_else(|| "--openwrt requires <sysupgrade.itb>".to_string())?;
+                    openwrt_path = Some(PathBuf::from(p));
+                }
+                "--factory" => {
+                    let p = args
+                        .next()
+                        .ok_or_else(|| "--factory requires <factory.bin>".to_string())?;
+                    factory_path = Some(PathBuf::from(p));
+                }
+                "--trial-once" => trial_once = true,
+                "--gen-final-loader" => {
+                    let inp = args.next().ok_or_else(|| {
+                        "--gen-final-loader requires <in-loader.bin> <out-loader.bin>".to_string()
+                    })?;
+                    let outp = args.next().ok_or_else(|| {
+                        "--gen-final-loader requires <in-loader.bin> <out-loader.bin>".to_string()
+                    })?;
+                    gen_final_loader = Some((PathBuf::from(inp), PathBuf::from(outp)));
+                }
+                "--boot-trial-once" => mode_cookie = Some((ubi::MODE_TRIAL_ONCE, "TRY1")),
+                "--activate" => mode_cookie = Some((ubi::MODE_CUSTOM, "CUSTOM (0)")),
+                "--return-to-stock" => mode_cookie = Some((ubi::MODE_STOCK_PERM, "STOK")),
+                "--rescue-hg-udp" => {
+                    let m = args.next().ok_or_else(|| {
+                        "--rescue-hg-udp requires <shell|restore|probe>".to_string()
+                    })?;
+                    rescue_hg_udp_mode = Some(m);
+                }
+                "--loader" => {
+                    let p = args
+                        .next()
+                        .ok_or_else(|| "--loader requires <loader-2mib.bin>".to_string())?;
+                    rescue_loader_path = Some(PathBuf::from(p));
+                }
+                "--target" => {
+                    rescue_target = args
+                        .next()
+                        .ok_or_else(|| "--target requires <ip:port>".to_string())?;
+                }
+                "--hwcfg" => {
+                    let v = args
+                        .next()
+                        .ok_or_else(|| "--hwcfg requires <hex|dec>".to_string())?;
+                    rescue_hwcfg = parse_u32_hex_or_dec(&v)?;
+                }
+                "--rounds" => {
+                    let v = args
+                        .next()
+                        .ok_or_else(|| "--rounds requires <count>".to_string())?;
+                    rescue_rounds = v
+                        .parse::<u32>()
+                        .map_err(|_| format!("Invalid --rounds value: {v}"))?;
+                }
+                "--delay-ms" => {
+                    let v = args
+                        .next()
+                        .ok_or_else(|| "--delay-ms requires <ms>".to_string())?;
+                    rescue_delay_ms = v
+                        .parse::<u64>()
+                        .map_err(|_| format!("Invalid --delay-ms value: {v}"))?;
                 }
                 "--stage1" => {
                     let p = args
@@ -835,17 +969,24 @@ mod linux_app {
                 "--help" | "-h" => {
                     println!(
                         "usage: bcm685xx-migration-tools [options]\n\n  \
-                         --board <profile>      force board profile (tewa-1108v | sony-g3000t; default auto)\n  \
-                         --listen <addr:port>   start Web wizard (default 0.0.0.0:3333)\n  \
-                         --check                inspect MTD/NVRAM/loader/bootflag/UBI state (read-only)\n  \
-                         --dry-run              validate image & plan without writing\n  \
-                         --install <u-boot.bin> install dual-boot U-Boot\n  \
-                         --stage1 <stage1.bin>  (Sony G3000T) unsecure mtd0 Stage-1 (splices live NVRAM)\n  \
-                         --force-otp-unverified (Sony G3000T) proceed when /dev/otp cannot be auto-verified\n  \
-                         --set-bootflag <mode>  (Sony G3000T) safely set mtd12 bootflag (slot1|slot2|try1|try2)\n  \
-                         --uninstall            restore stock boot path (TEWA PEB 5->2 or G3000T rollback)\n  \
-                         --no-reboot            do not reboot after --install\n  \
-                         --version              print version and build stamp"
+                         --board <profile>              force board (tewa-1108v | fiberhome-hg5382a3 | sony-g3000t; default auto)\n  \
+                         --listen <addr:port>           start Web wizard (default 0.0.0.0:3333)\n  \
+                         --check                        inspect MTD/NVRAM/loader/bootflag/UBI state (read-only)\n  \
+                         --dry-run [u-boot.bin]         validate image & plan without writing\n  \
+                         --install <u-boot.bin>         install unified U-Boot (Web recovery + return-to-stock)\n  \
+                         --install-hg-stage1 <uboot>    (HG5382A3 OEM) safe Stage-1 install (needs --openwrt & --factory, optional --trial-once)\n  \
+                         --install-hg-full <uboot>      (HG5382A3 OpenWrt/initramfs) full 253 MiB clean rebuild (needs --openwrt & --factory)\n  \
+                         --gen-final-loader <in> <out>  (offline) generate 253 MiB 3-part HG5382A3 loader image\n  \
+                         --boot-trial-once              write TRY1 cookie to uboot_mode (one-shot trial)\n  \
+                         --activate                     write 0 cookie to uboot_mode (permanent custom U-Boot)\n  \
+                         --return-to-stock              write STOK cookie to uboot_mode (return to OEM firmware)\n  \
+                         --rescue-hg-udp <mode>         (offline PC) HG5382A3 OEM UDP 13456 FHBD rescue (shell|restore|probe)\n                                        options: --loader <2mib.bin> --target <ip:13456> --hwcfg <0x7d> --rounds <3> --delay-ms <3>\n  \
+                         --stage1 <stage1.bin>          (Sony G3000T) unsecure mtd0 Stage-1 (splices live NVRAM)\n  \
+                         --force-otp-unverified         (Sony G3000T) proceed when /dev/otp cannot be auto-verified\n  \
+                         --set-bootflag <mode>          (Sony G3000T) safely set mtd12 bootflag (slot1|slot2|try1|try2)\n  \
+                         --uninstall                    restore stock boot path (PEB 5->2 or G3000T rollback)\n  \
+                         --no-reboot                    do not reboot after --install*\n  \
+                         --version                      print version and build stamp"
                     );
                     std::process::exit(0);
                 }
@@ -856,6 +997,22 @@ mod linux_app {
             }
         }
 
+        if let Some(mode) = rescue_hg_udp_mode {
+            return Ok(Command::RescueHgUdp {
+                mode,
+                loader: rescue_loader_path,
+                target: rescue_target,
+                hwcfg: rescue_hwcfg,
+                rounds: rescue_rounds,
+                delay_ms: rescue_delay_ms,
+            });
+        }
+        if let Some((input, output)) = gen_final_loader {
+            return Ok(Command::GenFinalLoader { input, output });
+        }
+        if let Some((cookie, label)) = mode_cookie {
+            return Ok(Command::SetModeCookie { cookie, label });
+        }
         if let Some(action) = set_bootflag {
             return Ok(Command::SetBootflag { action });
         }
@@ -871,10 +1028,35 @@ mod linux_app {
             });
         }
         if uninstall {
-            if install_path.is_some() {
-                return Err("--uninstall cannot be combined with --install".to_string());
+            if install_path.is_some() || hg_stage1_uboot.is_some() || hg_full_uboot.is_some() {
+                return Err("--uninstall cannot be combined with --install*".to_string());
             }
             return Ok(Command::Uninstall { board });
+        }
+        if let Some(uboot) = hg_stage1_uboot {
+            let openwrt = openwrt_path
+                .ok_or_else(|| "--install-hg-stage1 requires --openwrt <sysupgrade.itb>".to_string())?;
+            let factory = factory_path
+                .ok_or_else(|| "--install-hg-stage1 requires --factory <factory.bin>".to_string())?;
+            return Ok(Command::InstallHgStage1 {
+                uboot,
+                openwrt,
+                factory,
+                trial_once,
+                no_reboot,
+            });
+        }
+        if let Some(uboot) = hg_full_uboot {
+            let openwrt = openwrt_path
+                .ok_or_else(|| "--install-hg-full requires --openwrt <sysupgrade.itb>".to_string())?;
+            let factory = factory_path
+                .ok_or_else(|| "--install-hg-full requires --factory <factory.bin>".to_string())?;
+            return Ok(Command::InstallHgFull {
+                uboot,
+                openwrt,
+                factory,
+                no_reboot,
+            });
         }
         if let Some(uboot) = install_path {
             return Ok(Command::Install {
@@ -892,6 +1074,56 @@ mod linux_app {
         let cmd = parse_args()?;
         println!("{}", build_identity());
         match cmd {
+            Command::RescueHgUdp {
+                mode,
+                loader,
+                target,
+                hwcfg,
+                rounds,
+                delay_ms,
+            } => {
+                let img = match mode.as_str() {
+                    "probe" => hg_udp_rescue::build_safe_probe_image(hwcfg)?,
+                    "shell" => {
+                        let p = loader.ok_or_else(|| {
+                            "--rescue-hg-udp shell requires --loader <loader-2mib.bin>".to_string()
+                        })?;
+                        let raw = std::fs::read(&p)
+                            .map_err(|e| format!("Reading {} failed: {e}", p.display()))?;
+                        hg_udp_rescue::build_loader_shell_image(&raw, hwcfg)?
+                    }
+                    "restore" => {
+                        let p = loader.ok_or_else(|| {
+                            "--rescue-hg-udp restore requires --loader <loader-2mib.bin>".to_string()
+                        })?;
+                        let raw = std::fs::read(&p)
+                            .map_err(|e| format!("Reading {} failed: {e}", p.display()))?;
+                        hg_udp_rescue::build_loader_uenv_restore_image(&raw, hwcfg)?
+                    }
+                    other => {
+                        return Err(format!(
+                            "Unknown --rescue-hg-udp mode '{other}' (expected shell | restore | probe)"
+                        )
+                        .into());
+                    }
+                };
+                let sent = hg_udp_rescue::send_fhbd_image(&target, hwcfg, &img, rounds, delay_ms)?;
+                println!("Done: sent {sent} FHBD UDP datagrams to {target}.");
+                Ok(())
+            }
+            Command::GenFinalLoader { input, output } => {
+                let msg = install::gen_final_hg_loader(&input, &output)?;
+                println!("{msg}");
+                Ok(())
+            }
+            Command::SetModeCookie { cookie, label } => {
+                if unsafe { libc::geteuid() } != 0 {
+                    return Err("Setting uboot_mode cookie requires root privileges".into());
+                }
+                let (vol_name, vol_id) = ubi::write_mode_cookie(cookie)?;
+                println!("Wrote mode cookie {label} (0x{cookie:08x}) to {vol_name} (ubi0_{vol_id}).");
+                Ok(())
+            }
             Command::SetBootflag { action } => {
                 let report = g3000t::live::set_bootflag(action)?;
                 println!("{}", report.message);
@@ -900,7 +1132,9 @@ mod linux_app {
             Command::Check { board } => {
                 let profile = BoardProfile::detect_live(board)?;
                 match profile {
-                    BoardProfile::Tewa1108v => print!("{}", install::check_system()?),
+                    BoardProfile::Tewa1108v | BoardProfile::FiberhomeHg5382a3 => {
+                        print!("{}", install::check_system(profile)?)
+                    }
                     BoardProfile::SonyG3000t => print!("{}", g3000t::live::check_system()?),
                 }
                 Ok(())
@@ -919,8 +1153,8 @@ mod linux_app {
                     None => None,
                 };
                 match profile {
-                    BoardProfile::Tewa1108v => {
-                        print!("{}", install::dry_run(uboot_data.as_deref())?);
+                    BoardProfile::Tewa1108v | BoardProfile::FiberhomeHg5382a3 => {
+                        print!("{}", install::dry_run(profile, uboot_data.as_deref())?);
                     }
                     BoardProfile::SonyG3000t => {
                         let stage1_data = match stage1 {
@@ -941,6 +1175,53 @@ mod linux_app {
                 }
                 Ok(())
             }
+            Command::InstallHgStage1 {
+                uboot,
+                openwrt,
+                factory,
+                trial_once,
+                no_reboot,
+            } => {
+                let uboot_data = std::fs::read(&uboot)
+                    .map_err(|e| format!("Reading {} failed: {e}", uboot.display()))?;
+                let owrt_data = std::fs::read(&openwrt)
+                    .map_err(|e| format!("Reading {} failed: {e}", openwrt.display()))?;
+                let fac_data = std::fs::read(&factory)
+                    .map_err(|e| format!("Reading {} failed: {e}", factory.display()))?;
+                let msg = install::install_hg_stage1(&uboot_data, &owrt_data, &fac_data, trial_once)?;
+                print!("{msg}");
+                if no_reboot {
+                    println!("--no-reboot specified; reboot manually when ready.");
+                } else {
+                    println!("Rebooting in 2 seconds...");
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    do_reboot_now()?;
+                }
+                Ok(())
+            }
+            Command::InstallHgFull {
+                uboot,
+                openwrt,
+                factory,
+                no_reboot,
+            } => {
+                let uboot_data = std::fs::read(&uboot)
+                    .map_err(|e| format!("Reading {} failed: {e}", uboot.display()))?;
+                let owrt_data = std::fs::read(&openwrt)
+                    .map_err(|e| format!("Reading {} failed: {e}", openwrt.display()))?;
+                let fac_data = std::fs::read(&factory)
+                    .map_err(|e| format!("Reading {} failed: {e}", factory.display()))?;
+                let msg = install::install_hg_full(&uboot_data, &owrt_data, &fac_data)?;
+                print!("{msg}");
+                if no_reboot {
+                    println!("--no-reboot specified; reboot manually when ready.");
+                } else {
+                    println!("Rebooting in 2 seconds...");
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    do_reboot_now()?;
+                }
+                Ok(())
+            }
             Command::Install {
                 board,
                 uboot,
@@ -952,8 +1233,8 @@ mod linux_app {
                 let uboot_data = std::fs::read(&uboot)
                     .map_err(|e| format!("Reading {} failed: {e}", uboot.display()))?;
                 match profile {
-                    BoardProfile::Tewa1108v => {
-                        let report = install::install(&uboot_data)?;
+                    BoardProfile::Tewa1108v | BoardProfile::FiberhomeHg5382a3 => {
+                        let report = install::install_for_board(profile, &uboot_data)?;
                         println!("{}", report.message);
                         println!("U-Boot SHA-256: {}", report.uboot_sha256);
                         println!("Backup SHA-256: {}", report.backup_sha256);
@@ -990,7 +1271,7 @@ mod linux_app {
             Command::Uninstall { board } => {
                 let profile = BoardProfile::detect_live(board)?;
                 match profile {
-                    BoardProfile::Tewa1108v => {
+                    BoardProfile::Tewa1108v | BoardProfile::FiberhomeHg5382a3 => {
                         let report = install::uninstall()?;
                         println!("{}", report.message);
                     }

@@ -89,8 +89,8 @@
 
   <section id="step-2" class="step" aria-labelledby="s2-title" hidden>
     <h2 id="s2-title" data-t="flashTitle">Upload BCM685xx U-Boot binary &amp; migrate</h2>
-    <p class="hint" data-t="flashHint" {{TEWA_HIDDEN}}>The uploaded image is checked for size (64 KiB &ndash; 1.2 MiB), ARM64 branch entry instruction, U-Boot banner, and embedded FDT matching BCM685xx (brcm,bcm96856 / brcm,bcm6856) before anything is written.</p>
-    <p class="hint" data-t="flashHintG3000t" {{G3000T_HIDDEN}}>The uploaded U-Boot binary is strictly checked for BCM6858 / Sony NSD-G3000T FDT (brcm,bcm96858 / sony,nsd-g3000t) and packed into filestruct_cfe.bin (vol_id=10) for cferam2 then cferam1, while kfs_1 is seeded with g3000t_env/g3000t_env_r/g3000t_mode. Optionally upload an unsecure BCM96858 Stage-1 (mtd0) image — live cfe-v, NVRAM_DATA, and all nVrAmDaT mirrors are spliced automatically.</p>
+    <p class="hint" data-t="flashHint" {{TEWA_HIDDEN}}>The uploaded image is checked for size (64 KiB &ndash; 1.2 MiB), ARM64 branch entry instruction, U-Boot banner, and embedded FDT matching this board before anything is written.</p>
+    <p class="hint" data-t="flashHintG3000t" {{G3000T_HIDDEN}}>The uploaded U-Boot binary is strictly checked for BCM6858 / Sony NSD-G3000T FDT (brcm,bcm96858 / sony,nsd-g3000t) and packed into filestruct_cfe.bin (vol_id=10) for cferam2 then cferam1, while kfs_1 is seeded with uboot_env/uboot_env_r/uboot_mode. Optionally upload an unsecure BCM96858 Stage-1 (mtd0) image — live cfe-v, NVRAM_DATA, and all nVrAmDaT mirrors are spliced automatically.</p>
     <form id="flash-form">
       <label><span data-t="imageLabel">U-Boot binary (u-boot.bin)</span>
         <input id="image" name="image" type="file" accept=".bin,application/octet-stream" required>
@@ -102,7 +102,7 @@
         <input id="force-otp" name="force_otp_unverified" type="checkbox" value="1">
         <span data-t="forceOtpLabel">I have verified SoC OTP is unsecure (required if /dev/otp cannot be auto-verified when flashing Stage-1)</span>
       </label>
-      <p class="warn" data-t="keepPower" {{TEWA_HIDDEN}}>Do not cut power during migration. A full 2 MiB backup of loader is saved to /tmp/tewa1108v-loader-backup.bin first. Stock UBI volumes 0..18 are never modified. PEB 5 is written and 128 KiB readback-verified before PEB 2 is touched.</p>
+      <p class="warn" data-t="keepPower" {{TEWA_HIDDEN}}>Do not cut power during migration. A full 2 MiB backup of loader is saved to /tmp/bcm6856-loader-backup.bin first. PEB 5 is written and 128 KiB readback-verified before PEB 2 is touched.</p>
       <p class="warn" data-t="keepPowerG3000t" {{G3000T_HIDDEN}}>Do not cut power during migration. Full backups of mtd0, mtd2, and mtd12 are fsynced to /tmp/g3000t-mtd{0,2,12}-backup.bin before erasing any block. Stock 2024 kfs_2/lib_2 and protect are never modified.</p>
       <p class="hint" id="preflash-link-wrap" {{PREFLASH_HIDDEN}}>
         <a href="/backup/pre-flash" data-t="preFlash" {{TEWA_HIDDEN}}>Download the pre-flash 2 MiB loader backup</a>
@@ -121,9 +121,9 @@
 
   <section id="step-3" class="step" aria-labelledby="s3-title" hidden>
     <h2 id="s3-title" data-t="doneTitle">Migration complete</h2>
-    <p class="okbox" id="done-summary" data-t="doneHint">Dual-boot U-Boot is installed and verified. Reboot to enter the Web recovery UI at http://192.168.1.1/ (DHCP pool 192.168.1.100&ndash;199).</p>
+    <p class="okbox" id="done-summary" data-t="doneHint">Unified U-Boot is installed and verified. Reboot to enter the Web recovery UI at http://192.168.1.1/ (DHCP pool 192.168.1.100&ndash;199).</p>
     <dl class="kv" id="result-kv" hidden>
-      <dt id="kv-lbl-1" data-t="kvUboot">tewa_uboot</dt><dd class="mono" id="res-uboot"></dd>
+      <dt id="kv-lbl-1" data-t="kvUboot">uboot</dt><dd class="mono" id="res-uboot"></dd>
       <dt data-t="kvUbootSha">U-Boot SHA-256</dt><dd class="mono" id="res-uboot-sha"></dd>
       <dt id="kv-lbl-3" data-t="kvVols">UBI volumes</dt><dd class="mono" id="res-vols"></dd>
       <dt id="kv-lbl-4" data-t="kvCrc">loader uEnv CRC</dt><dd class="mono" id="res-crc"></dd>
@@ -152,10 +152,11 @@
 <script>
 const boardId = document.body.dataset.board || 'tewa-1108v';
 const isG3000t = boardId === 'sony-g3000t';
+const isHg5382 = boardId === 'fiberhome-hg5382a3';
 
 const words = {
   en: {
-    title: isG3000t ? 'Sony NSD-G3000T Migration Tools' : 'BCM685xx Migration Tools',
+    title: isG3000t ? 'Sony NSD-G3000T Migration Tools' : (isHg5382 ? 'FiberHome HG5382A3 Migration Tools' : 'BCM685xx Migration Tools'),
     deviceLabel: 'Device',
     kernelLabel: 'Kernel',
     wizardSteps: 'Wizard steps',
@@ -187,17 +188,17 @@ const words = {
     no: 'no',
     download: 'Download',
     flashTitle: isG3000t ? 'Upload Sony NSD-G3000T U-Boot (+ optional Stage-1) & migrate' : 'Upload BCM685xx U-Boot binary & migrate',
-    flashHint: 'The uploaded image is checked for size (64 KiB – 1.2 MiB), ARM64 branch entry instruction, U-Boot banner, and embedded FDT matching BCM685xx (brcm,bcm96856 / brcm,bcm6856) before anything is written.',
-    flashHintG3000t: 'The uploaded U-Boot binary is strictly checked for BCM6858 / Sony NSD-G3000T FDT (brcm,bcm96858 / sony,nsd-g3000t) and packed into filestruct_cfe.bin (vol_id=10) for cferam2 then cferam1, while kfs_1 is seeded with g3000t_env/g3000t_env_r/g3000t_mode. Optionally upload an unsecure BCM96858 Stage-1 (mtd0) image — live cfe-v, NVRAM_DATA, and all nVrAmDaT mirrors are spliced automatically.',
+    flashHint: 'The uploaded image is checked for size (64 KiB – 1.2 MiB), ARM64 branch entry instruction, U-Boot banner, and embedded FDT matching this board before anything is written.',
+    flashHintG3000t: 'The uploaded U-Boot binary is strictly checked for BCM6858 / Sony NSD-G3000T FDT (brcm,bcm96858 / sony,nsd-g3000t) and packed into filestruct_cfe.bin (vol_id=10) for cferam2 then cferam1, while kfs_1 is seeded with uboot_env/uboot_env_r/uboot_mode. Optionally upload an unsecure BCM96858 Stage-1 (mtd0) image — live cfe-v, NVRAM_DATA, and all nVrAmDaT mirrors are spliced automatically.',
     imageLabel: 'U-Boot binary (u-boot.bin)',
     stage1Label: 'Optional Stage-1 binary for mtd0 (unsecure cferom / u-boot-tpl, max 2 MiB)',
     forceOtpLabel: 'I have verified SoC OTP is unsecure (required if /dev/otp cannot be auto-verified when flashing Stage-1)',
-    keepPower: 'Do not cut power during migration. A full 2 MiB backup of loader is saved to /tmp/tewa1108v-loader-backup.bin first. Stock UBI volumes 0..18 are never modified. PEB 5 is written and 128 KiB readback-verified before PEB 2 is touched.',
+    keepPower: 'Do not cut power during migration. A full 2 MiB backup of loader is saved to /tmp/bcm6856-loader-backup.bin first. PEB 5 is written and 128 KiB readback-verified before PEB 2 is touched.',
     keepPowerG3000t: 'Do not cut power during migration. Full backups of mtd0, mtd2, and mtd12 are fsynced to /tmp/g3000t-mtd{0,2,12}-backup.bin before erasing any block. Stock 2024 kfs_2/lib_2 and protect are never modified.',
     preFlash: 'Download the pre-flash 2 MiB loader backup',
     doneTitle: 'Migration complete',
-    doneHint: 'Dual-boot U-Boot is installed and verified. Reboot to enter the Web recovery UI at http://192.168.1.1/ (DHCP pool 192.168.1.100–199).',
-    kvUboot: isG3000t ? 'filestruct_cfe.bin' : 'tewa_uboot',
+    doneHint: 'Unified U-Boot is installed and verified. Reboot to enter the Web recovery UI at http://192.168.1.1/ (DHCP pool 192.168.1.100–199).',
+    kvUboot: isG3000t ? 'filestruct_cfe.bin' : 'uboot',
     kvUbootSha: 'U-Boot SHA-256',
     kvVols: isG3000t ? 'cferam2 / cferam1' : 'UBI volumes',
     kvCrc: isG3000t ? 'Stage-1 / NVRAM' : 'loader uEnv CRC',
@@ -209,10 +210,12 @@ const words = {
     migrate: 'Start migration',
     backupConfirm: isG3000t
       ? 'Have you backed up mtd0 (cferom), mtd1 (flash_map), mtd2 (cferam1), mtd12 (bootflag), mtd13 (pcbasn), and mtd14 (protect / sc_ft_data)?'
-      : 'Have you backed up loader and the stock factory UBI volumes (bob, data, rootfs2, frwk2)?',
+      : (isHg5382
+        ? 'Have you backed up loader, factory MTD (JFFS2 calibration), and the full stock NAND dump if you plan to return to stock later?'
+        : 'Have you backed up loader and the stock factory UBI volumes (bob, data, rootfs2, frwk2)?'),
     rollbackConfirm: isG3000t
       ? 'Restore mtd0, mtd2, and mtd12 from /tmp/g3000t-mtd{0,2,12}-backup.bin?'
-      : 'Restore loader PEB 5 and PEB 2 from /tmp/tewa1108v-loader-backup.bin?',
+      : 'Restore loader PEB 5 and PEB 2 from /tmp/bcm6856-loader-backup.bin?',
     rebootConfirm: 'Reboot the router now?',
     working: isG3000t
       ? 'Validating image, backing up mtd0/mtd2/mtd12, updating cferam2 -> cferam1, seeding kfs_1, and flashing Stage-1 (if supplied)…'
@@ -222,7 +225,7 @@ const words = {
     footerText: 'BCM685xx pure-source stock migration utility · Zero proprietary blobs'
   },
   zh: {
-    title: isG3000t ? 'Sony NSD-G3000T 免拆机迁移工具' : 'BCM685xx 免拆机迁移工具',
+    title: isG3000t ? 'Sony NSD-G3000T 免拆机迁移工具' : (isHg5382 ? '烽火 HG5382A3 免拆机迁移工具' : 'BCM685xx 免拆机迁移工具'),
     deviceLabel: '本机设备',
     kernelLabel: '内核版本',
     wizardSteps: '引导步骤',
@@ -254,17 +257,17 @@ const words = {
     no: '否',
     download: '下载',
     flashTitle: isG3000t ? '上传 Sony NSD-G3000T U-Boot（及可选 Stage-1）并迁移' : '上传 BCM685xx U-Boot 镜像并迁移',
-    flashHint: '写入前将校验镜像大小（64 KiB – 1.2 MiB）、ARM64 跳转指令、U-Boot 横幅及内嵌 BCM685xx FDT（brcm,bcm96856 / brcm,bcm6856）。',
-    flashHintG3000t: '写入前将严格校验 BCM6858 / Sony NSD-G3000T FDT（brcm,bcm96858 / sony,nsd-g3000t），打包为 filestruct_cfe.bin（vol_id=10）并按 cferam2 → cferam1 顺序写入，同时在 kfs_1 初始化 g3000t_env/g3000t_env_r/g3000t_mode。如同时上传未加密 BCM96858 Stage-1（mtd0），将自动拼接保留本机 cfe-v、主 NVRAM_DATA 及全部 nVrAmDaT 镜像！',
+    flashHint: '写入前将校验镜像大小（64 KiB – 1.2 MiB）、ARM64 跳转指令、U-Boot 横幅及与当前板型匹配的内嵌 FDT。',
+    flashHintG3000t: '写入前将严格校验 BCM6858 / Sony NSD-G3000T FDT（brcm,bcm96858 / sony,nsd-g3000t），打包为 filestruct_cfe.bin（vol_id=10）并按 cferam2 → cferam1 顺序写入，同时在 kfs_1 初始化 uboot_env/uboot_env_r/uboot_mode。如同时上传未加密 BCM96858 Stage-1（mtd0），将自动拼接保留本机 cfe-v、主 NVRAM_DATA 及全部 nVrAmDaT 镜像！',
     imageLabel: 'U-Boot 镜像（u-boot.bin）',
     stage1Label: '可选 mtd0 Stage-1 镜像（未加密 cferom / u-boot-tpl，最大 2 MiB）',
     forceOtpLabel: '我已确认本机 SoC OTP 为未加密模式（当无法自动读取 /dev/otp 且刷写 Stage-1 时需勾选）',
-    keepPower: '迁移期间切勿断电！写入前会先保存完整 2 MiB loader 备份至 /tmp/tewa1108v-loader-backup.bin，绝不修改原厂 UBI 卷 0..18。PEB 5 写入并完成 128 KiB 回读校验后，才会写入 PEB 2。',
+    keepPower: '迁移期间切勿断电！写入前会先保存完整 2 MiB loader 备份至 /tmp/bcm6856-loader-backup.bin。PEB 5 写入并完成 128 KiB 回读校验后，才会写入 PEB 2。',
     keepPowerG3000t: '迁移期间切勿断电！擦除任何块前都会先将 mtd0、mtd2、mtd12 完整备份并 fsync 至 /tmp/g3000t-mtd{0,2,12}-backup.bin，绝不修改原厂 2024 kfs_2/lib_2 与 protect。',
     preFlash: '下载刷写前 2 MiB loader 备份',
     doneTitle: '迁移完成',
-    doneHint: '双启动 U-Boot 已写入并校验通过。重启后请访问 http://192.168.1.1/（DHCP 地址池 192.168.1.100–199）。',
-    kvUboot: isG3000t ? 'filestruct_cfe.bin' : 'tewa_uboot',
+    doneHint: '统一版 U-Boot 已写入并校验通过。重启后请访问 http://192.168.1.1/（DHCP 地址池 192.168.1.100–199）。',
+    kvUboot: isG3000t ? 'filestruct_cfe.bin' : 'uboot',
     kvUbootSha: 'U-Boot SHA-256',
     kvVols: isG3000t ? 'cferam2 / cferam1' : 'UBI 卷 ID',
     kvCrc: isG3000t ? 'Stage-1 / NVRAM' : 'loader uEnv CRC',
@@ -276,10 +279,12 @@ const words = {
     migrate: '开始迁移',
     backupConfirm: isG3000t
       ? '确认已备份 mtd0 (cferom)、mtd1 (flash_map)、mtd2 (cferam1)、mtd12 (bootflag)、mtd13 (pcbasn) 与 mtd14 (protect / sc_ft_data)？'
-      : '确认已备份 loader 以及原厂关键 UBI 卷（bob、data、rootfs2、frwk2）？',
+      : (isHg5382
+        ? '确认已备份 loader、factory（JFFS2 光校与序列号）以及计划日后回原厂所需的完整原厂备份？'
+        : '确认已备份 loader 以及原厂关键 UBI 卷（bob、data、rootfs2、frwk2）？'),
     rollbackConfirm: isG3000t
       ? '确认从 /tmp/g3000t-mtd{0,2,12}-backup.bin 恢复原厂分区？'
-      : '确认从 /tmp/tewa1108v-loader-backup.bin 恢复 loader 的 PEB 5 与 PEB 2？',
+      : '确认从 /tmp/bcm6856-loader-backup.bin 恢复 loader 的 PEB 5 与 PEB 2？',
     rebootConfirm: '确认立即重启路由器？',
     working: isG3000t
       ? '正在校验镜像、备份 mtd0/mtd2/mtd12、更新 cferam2 → cferam1、初始化 kfs_1 并刷写 Stage-1（如提供）…'
@@ -409,7 +414,7 @@ form.addEventListener('submit', async event => {
       } else {
         document.querySelector('#res-uboot').textContent = `vol ${data.uboot_vol_id} (${data.uboot_reserved_pebs} PEBs, ${data.uboot_size} B)`;
         document.querySelector('#res-uboot-sha').textContent = data.uboot_sha256;
-        document.querySelector('#res-vols').textContent = `tewa_uboot=${data.uboot_vol_id}, tewa_mode=${data.mode_vol_id}, tewa_env=${data.env_vol_id}, tewa_env_r=${data.env_r_vol_id}`;
+        document.querySelector('#res-vols').textContent = `uboot=${data.uboot_vol_id}, uboot_mode=${data.mode_vol_id}, uboot_env=${data.env_vol_id}, uboot_env_r=${data.env_r_vol_id}`;
         document.querySelector('#res-crc').textContent = `${data.old_uenv_crc} -> ${data.new_uenv_crc} (${data.new_uenv_active_bytes} B)`;
         document.querySelector('#res-backup').textContent = `${data.backup_path} (${data.backup_sha256})`;
       }

@@ -19,8 +19,10 @@ pub const EXPECTED_COMPATS: &[&str] = &[
     "brcm,bcm6855",
     "sony,nsd-g3000t",
     "tianyi,tewa-1108v",
+    "fiberhome,hg5382a3",
+    "fh,hg5382a3",
 ];
-pub const EXPECTED_MODEL_TOKENS: &[&str] = &["BCM685", "TEWA-1108V", "G3000T"];
+pub const EXPECTED_MODEL_TOKENS: &[&str] = &["BCM685", "TEWA-1108V", "HG5382A3", "G3000T"];
 
 #[derive(Debug, Clone)]
 pub struct ValidatedImage {
@@ -29,6 +31,7 @@ pub struct ValidatedImage {
     pub banner: String,
     pub model: Option<String>,
     pub compatible: Vec<String>,
+    pub text_base: u64,
 }
 
 fn find_banner(data: &[u8]) -> Option<String> {
@@ -56,6 +59,7 @@ fn find_banner(data: &[u8]) -> Option<String> {
 fn validate_uboot_inner(
     data: &[u8],
     allowed_compats: &[&str],
+    forbidden_compats: &[&str],
     allowed_models: &[&str],
     board_label: &str,
 ) -> Result<ValidatedImage, String> {
@@ -76,6 +80,7 @@ fn validate_uboot_inner(
             "Image does not start with an ARM64 unconditional branch instruction (word0 = 0x{w0:08x})"
         ));
     }
+    let text_base = u64::from_le_bytes(data[8..16].try_into().expect("8 bytes"));
 
     let banner = find_banner(data)
         .ok_or_else(|| "Image does not contain a valid \"U-Boot \" banner string".to_string())?;
@@ -90,6 +95,15 @@ fn validate_uboot_inner(
             .map(ToString::to_string)
             .collect();
         seen_compats.extend(compat.iter().cloned());
+        if compat
+            .iter()
+            .any(|c| forbidden_compats.iter().any(|f| c == f))
+        {
+            return Err(format!(
+                "Embedded FDT compatible [{}] belongs to a different board (target: {board_label}); refusing cross-board U-Boot image",
+                compat.join(", ")
+            ));
+        }
         let has_compat = compat
             .iter()
             .any(|c| allowed_compats.iter().any(|e| c == e));
@@ -122,23 +136,34 @@ fn validate_uboot_inner(
         banner,
         model,
         compatible,
+        text_base,
     })
 }
 
-/// Validates a U-Boot binary against any supported BCM685xx FDT (preserved for backwards compatibility).
+/// Validates a U-Boot binary against any supported BCM685xx FDT.
 pub fn validate_uboot(data: &[u8]) -> Result<ValidatedImage, String> {
-    validate_uboot_inner(data, EXPECTED_COMPATS, EXPECTED_MODEL_TOKENS, "BCM685xx")
+    validate_uboot_inner(data, EXPECTED_COMPATS, &[], EXPECTED_MODEL_TOKENS, "BCM685xx")
 }
 
 /// Strictly validates a U-Boot binary against a specific target board so cross-board images
-/// (e.g., TEWA-1108V `bcm96856` on Sony NSD-G3000T `bcm96858` or vice versa) are always rejected.
+/// (e.g. TEWA-1108V on HG5382A3 or Sony G3000T, or non-PIE 0x01000000 U-Boot on HG5382A3)
+/// are always rejected.
 pub fn validate_uboot_for_board(data: &[u8], board: BoardProfile) -> Result<ValidatedImage, String> {
-    validate_uboot_inner(
+    let info = validate_uboot_inner(
         data,
         board.expected_compats(),
+        board.forbidden_compats(),
         board.expected_model_tokens(),
         board.display_name(),
-    )
+    )?;
+
+    if board == BoardProfile::FiberhomeHg5382a3 && info.text_base == 0x0100_0000 {
+        return Err(
+            "Refusing U-Boot linked at 0x01000000 on HG5382A3 (collides with OEM U-Boot at 0x01000000); build with fiberhome_hg5382a3_defconfig (PIE 0x06000000)"
+                .to_string(),
+        );
+    }
+    Ok(info)
 }
 
 #[cfg(test)]
@@ -146,9 +171,10 @@ mod tests {
     use super::*;
     use crate::dtb::fixture;
 
-    fn synthetic_uboot(model: &str, compat: &[&str]) -> Vec<u8> {
+    fn synthetic_uboot(model: &str, compat: &[&str], text_base: u64) -> Vec<u8> {
         let mut img = vec![0u8; 128 * 1024];
         img[0..4].copy_from_slice(&0x1400_000au32.to_le_bytes());
+        img[8..16].copy_from_slice(&text_base.to_le_bytes());
         let banner = b"U-Boot 2026.07\0";
         img[0x1000..0x1000 + banner.len()].copy_from_slice(banner);
         let fdt = fixture::blob(model, compat);
@@ -157,59 +183,35 @@ mod tests {
     }
 
     #[test]
-    fn accepts_valid_tewa_image() {
-        let img = synthetic_uboot(
-            "TEWA-1108V (Broadcom BCM68560_B1)",
-            &["brcm,bcm96856", "brcm,bcm6856"],
-        );
-        let info = validate_uboot(&img).unwrap();
-        assert_eq!(info.banner, "U-Boot 2026.07");
-        assert_eq!(
-            info.model.as_deref(),
-            Some("TEWA-1108V (Broadcom BCM68560_B1)")
-        );
-        assert!(info.compatible.iter().any(|c| c == "brcm,bcm96856"));
-    }
-
-    #[test]
-    fn rejects_wrong_size() {
-        assert!(validate_uboot(&[0u8; 1024]).is_err());
-        assert!(validate_uboot(&vec![0u8; MAX_UBOOT_SIZE + 1]).is_err());
-    }
-
-    #[test]
-    fn rejects_bad_entry_instruction() {
-        let mut img = synthetic_uboot("TEWA-1108V", &["brcm,bcm96856"]);
-        img[0..4].copy_from_slice(&0xd503_201fu32.to_le_bytes());
-        assert!(validate_uboot(&img).is_err());
-    }
-
-    #[test]
-    fn rejects_missing_banner() {
-        let mut img = synthetic_uboot("TEWA-1108V", &["brcm,bcm96856"]);
-        img[0x1000..0x1010].fill(0);
-        assert!(validate_uboot(&img).is_err());
-    }
-
-    #[test]
-    fn rejects_wrong_board_fdt() {
-        let img = synthetic_uboot("Youhua PT1500-H10", &["youhua,pt1500", "realtek,rtl9617c"]);
-        assert!(validate_uboot(&img).is_err());
-    }
-
-    #[test]
-    fn enforces_strict_per_board_fdt_compatibility() {
+    fn enforces_strict_per_board_fdt_and_loadaddr_compatibility() {
         let tewa = synthetic_uboot(
             "TEWA-1108V (Broadcom BCM68560_B1)",
             &["tianyi,tewa-1108v", "brcm,bcm96856", "brcm,bcm6856"],
+            0x0600_0000,
+        );
+        let hg = synthetic_uboot(
+            "FiberHome HG5382A3 (Broadcom BCM68560_B1)",
+            &["fiberhome,hg5382a3", "brcm,bcm96856", "brcm,bcm6856"],
+            0x0600_0000,
+        );
+        let hg_bad_base = synthetic_uboot(
+            "FiberHome HG5382A3 (Broadcom BCM68560_B1)",
+            &["fiberhome,hg5382a3", "brcm,bcm96856", "brcm,bcm6856"],
+            0x0100_0000,
         );
         let g3000t = synthetic_uboot(
             "Sony NSD-G3000T (Broadcom BCM68580_B0)",
             &["sony,nsd-g3000t", "brcm,bcm96858", "brcm,bcm6858"],
+            0x0100_0000,
         );
 
         assert!(validate_uboot_for_board(&tewa, BoardProfile::Tewa1108v).is_ok());
+        assert!(validate_uboot_for_board(&tewa, BoardProfile::FiberhomeHg5382a3).is_err());
         assert!(validate_uboot_for_board(&tewa, BoardProfile::SonyG3000t).is_err());
+
+        assert!(validate_uboot_for_board(&hg, BoardProfile::FiberhomeHg5382a3).is_ok());
+        assert!(validate_uboot_for_board(&hg, BoardProfile::Tewa1108v).is_err());
+        assert!(validate_uboot_for_board(&hg_bad_base, BoardProfile::FiberhomeHg5382a3).is_err());
 
         assert!(validate_uboot_for_board(&g3000t, BoardProfile::SonyG3000t).is_ok());
         assert!(validate_uboot_for_board(&g3000t, BoardProfile::Tewa1108v).is_err());

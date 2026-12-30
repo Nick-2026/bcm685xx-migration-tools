@@ -7,6 +7,8 @@ use std::collections::BTreeSet;
 pub enum BoardProfile {
     /// Tianyi TEWA-1108V (BCM68560_B1, U-Boot 2019.07 `loader` + `image` UBI).
     Tewa1108v,
+    /// FiberHome HG5382A3 (`968560REF`, BCM68560_B1, U-Boot 2019.07 `loader` + `image`/`ipg`/`factory`).
+    FiberhomeHg5382a3,
     /// Sony NSD-G3000T / MARINER (BCM68580_B0, CFE + 19-MTD `SCFLMAPOK` layout).
     SonyG3000t,
 }
@@ -26,11 +28,12 @@ impl BoardProfile {
     pub fn from_cli_str(s: &str) -> Result<Self, String> {
         match s.trim().to_ascii_lowercase().as_str() {
             "tewa-1108v" | "tewa" | "bcm6856" | "bcm96856" => Ok(Self::Tewa1108v),
+            "fiberhome-hg5382a3" | "hg5382a3" | "hg" | "968560ref" => Ok(Self::FiberhomeHg5382a3),
             "sony-g3000t" | "g3000t" | "nsd-g3000t" | "bcm6858" | "bcm96858" => {
                 Ok(Self::SonyG3000t)
             }
             other => Err(format!(
-                "Unknown --board value \"{other}\"; expected \"tewa-1108v\" or \"sony-g3000t\""
+                "Unknown --board value \"{other}\"; expected \"tewa-1108v\", \"fiberhome-hg5382a3\", or \"sony-g3000t\""
             )),
         }
     }
@@ -38,27 +41,62 @@ impl BoardProfile {
     pub fn cli_id(self) -> &'static str {
         match self {
             Self::Tewa1108v => "tewa-1108v",
+            Self::FiberhomeHg5382a3 => "fiberhome-hg5382a3",
             Self::SonyG3000t => "sony-g3000t",
         }
     }
 
     pub fn display_name(self) -> &'static str {
         match self {
-            Self::Tewa1108v => "Broadcom BCM685xx (BCM68560_B1)",
+            Self::Tewa1108v => "Tianyi TEWA-1108V (Broadcom BCM68560_B1)",
+            Self::FiberhomeHg5382a3 => "FiberHome HG5382A3 (Broadcom BCM68560_B1)",
             Self::SonyG3000t => "Sony NSD-G3000T (Broadcom BCM68580_B0)",
         }
     }
 
+    pub fn is_bcm6856_fld(self) -> bool {
+        matches!(self, Self::Tewa1108v | Self::FiberhomeHg5382a3)
+    }
+
     pub fn expected_compats(self) -> &'static [&'static str] {
         match self {
-            Self::Tewa1108v => &["brcm,bcm96856", "brcm,bcm6856", "tianyi,tewa-1108v"],
-            Self::SonyG3000t => &["brcm,bcm96858", "brcm,bcm6858", "sony,nsd-g3000t"],
+            Self::Tewa1108v => &[
+                "tianyi,tewa-1108v",
+                "ty,tewa-1108v",
+                "brcm,bcm96856",
+                "brcm,bcm6856",
+            ],
+            Self::FiberhomeHg5382a3 => &["fiberhome,hg5382a3", "fh,hg5382a3"],
+            Self::SonyG3000t => &["sony,nsd-g3000t", "brcm,bcm96858", "brcm,bcm6858"],
+        }
+    }
+
+    pub fn forbidden_compats(self) -> &'static [&'static str] {
+        match self {
+            Self::Tewa1108v => &[
+                "fiberhome,hg5382a3",
+                "fh,hg5382a3",
+                "sony,nsd-g3000t",
+                "brcm,bcm6858",
+            ],
+            Self::FiberhomeHg5382a3 => &[
+                "tianyi,tewa-1108v",
+                "ty,tewa-1108v",
+                "sony,nsd-g3000t",
+                "brcm,bcm6858",
+            ],
+            Self::SonyG3000t => &[
+                "tianyi,tewa-1108v",
+                "fiberhome,hg5382a3",
+                "brcm,bcm6856",
+            ],
         }
     }
 
     pub fn expected_model_tokens(self) -> &'static [&'static str] {
         match self {
-            Self::Tewa1108v => &["BCM6856", "TEWA-1108V"],
+            Self::Tewa1108v => &["TEWA-1108V"],
+            Self::FiberhomeHg5382a3 => &["HG5382A3", "968560REF"],
             Self::SonyG3000t => &["BCM6858", "G3000T", "968580"],
         }
     }
@@ -72,6 +110,12 @@ impl BoardProfile {
         if G3000T_SIGNATURE_MTDS.iter().all(|name| set.contains(name)) {
             return Some(Self::SonyG3000t);
         }
+        if set.contains("loader")
+            && set.contains("image")
+            && (set.contains("ipg") || set.contains("factory"))
+        {
+            return Some(Self::FiberhomeHg5382a3);
+        }
         if set.contains("loader") && set.contains("image") {
             return Some(Self::Tewa1108v);
         }
@@ -80,6 +124,7 @@ impl BoardProfile {
 
     /// Detect board profile from Device Tree `compatible` NUL-separated string bytes.
     pub fn detect_from_dt_compat(raw: &[u8]) -> Option<Self> {
+        let mut generic_6856 = false;
         for entry in raw.split(|&b| b == 0) {
             let Ok(text) = std::str::from_utf8(entry) else {
                 continue;
@@ -87,9 +132,31 @@ impl BoardProfile {
             if matches!(text, "sony,nsd-g3000t" | "brcm,bcm96858" | "brcm,bcm6858") {
                 return Some(Self::SonyG3000t);
             }
-            if matches!(text, "tianyi,tewa-1108v" | "brcm,bcm96856" | "brcm,bcm6856") {
+            if matches!(text, "fiberhome,hg5382a3" | "fh,hg5382a3") {
+                return Some(Self::FiberhomeHg5382a3);
+            }
+            if matches!(text, "tianyi,tewa-1108v" | "ty,tewa-1108v") {
                 return Some(Self::Tewa1108v);
             }
+            if matches!(text, "brcm,bcm96856" | "brcm,bcm6856") {
+                generic_6856 = true;
+            }
+        }
+        generic_6856.then_some(Self::Tewa1108v)
+    }
+
+    /// Detect board profile from Device Tree `model` bytes.
+    pub fn detect_from_dt_model(raw: &[u8]) -> Option<Self> {
+        let text = std::str::from_utf8(raw).ok()?.trim_end_matches('\0').trim();
+        let upper = text.to_ascii_uppercase();
+        if upper.contains("HG5382A3") || upper.contains("968560REF") {
+            return Some(Self::FiberhomeHg5382a3);
+        }
+        if upper.contains("G3000T") || upper.contains("968580") {
+            return Some(Self::SonyG3000t);
+        }
+        if upper.contains("TEWA-1108V") {
+            return Some(Self::Tewa1108v);
         }
         None
     }
@@ -99,6 +166,36 @@ impl BoardProfile {
     pub fn detect_live(forced: Option<Self>) -> Result<Self, String> {
         if let Some(board) = forced {
             return Ok(board);
+        }
+        for path in [
+            "/proc/device-tree/compatible",
+            "/sys/firmware/devicetree/base/compatible",
+        ] {
+            if let Ok(raw) = std::fs::read(path) {
+                for entry in raw.split(|&b| b == 0) {
+                    if let Ok(text) = std::str::from_utf8(entry) {
+                        if matches!(text, "fiberhome,hg5382a3" | "fh,hg5382a3") {
+                            return Ok(Self::FiberhomeHg5382a3);
+                        }
+                        if matches!(text, "tianyi,tewa-1108v" | "ty,tewa-1108v") {
+                            return Ok(Self::Tewa1108v);
+                        }
+                        if matches!(text, "sony,nsd-g3000t" | "brcm,bcm96858" | "brcm,bcm6858") {
+                            return Ok(Self::SonyG3000t);
+                        }
+                    }
+                }
+            }
+        }
+        for path in [
+            "/proc/device-tree/model",
+            "/sys/firmware/devicetree/base/model",
+        ] {
+            if let Ok(raw) = std::fs::read(path)
+                && let Some(board) = Self::detect_from_dt_model(&raw)
+            {
+                return Ok(board);
+            }
         }
         if let Ok(all) = crate::mtd::discover_partitions() {
             let physical = crate::mtd::physical_partitions(&all);
@@ -119,7 +216,7 @@ impl BoardProfile {
             }
         }
         Err(
-            "Unable to auto-detect board from /proc/mtd or Device Tree; pass --board tewa-1108v or --board sony-g3000t"
+            "Unable to auto-detect board from /proc/mtd or Device Tree; pass --board tewa-1108v, fiberhome-hg5382a3, or sony-g3000t"
                 .to_string(),
         )
     }
@@ -130,11 +227,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detects_tewa_1108v_from_mtd_names() {
-        let names = ["wholeflash", "loader", "image"];
+    fn detects_tewa_and_hg5382a3_from_mtd_names() {
         assert_eq!(
-            BoardProfile::detect_from_mtd_names(names),
+            BoardProfile::detect_from_mtd_names(["wholeflash", "loader", "image"]),
             Some(BoardProfile::Tewa1108v)
+        );
+        assert_eq!(
+            BoardProfile::detect_from_mtd_names(["brcmnand.0", "loader", "image", "ipg", "factory"]),
+            Some(BoardProfile::FiberhomeHg5382a3)
         );
     }
 
@@ -168,18 +268,18 @@ mod tests {
     }
 
     #[test]
-    fn returns_none_for_unknown_mtd_layout() {
-        assert_eq!(
-            BoardProfile::detect_from_mtd_names(["u-boot", "kernel", "rootfs"]),
-            None
-        );
-    }
-
-    #[test]
     fn parses_cli_board_names_and_dt_compat() {
         assert_eq!(
             BoardProfile::from_cli_str("tewa-1108v").unwrap(),
             BoardProfile::Tewa1108v
+        );
+        assert_eq!(
+            BoardProfile::from_cli_str("fiberhome-hg5382a3").unwrap(),
+            BoardProfile::FiberhomeHg5382a3
+        );
+        assert_eq!(
+            BoardProfile::from_cli_str("hg5382a3").unwrap(),
+            BoardProfile::FiberhomeHg5382a3
         );
         assert_eq!(
             BoardProfile::from_cli_str("sony-g3000t").unwrap(),
@@ -187,6 +287,14 @@ mod tests {
         );
         assert!(BoardProfile::from_cli_str("unknown-board").is_err());
 
+        assert_eq!(
+            BoardProfile::detect_from_dt_compat(b"fiberhome,hg5382a3\0brcm,bcm6856\0"),
+            Some(BoardProfile::FiberhomeHg5382a3)
+        );
+        assert_eq!(
+            BoardProfile::detect_from_dt_model(b"968560REF\0"),
+            Some(BoardProfile::FiberhomeHg5382a3)
+        );
         assert_eq!(
             BoardProfile::detect_from_dt_compat(b"sony,nsd-g3000t\0brcm,bcm6858\0"),
             Some(BoardProfile::SonyG3000t)

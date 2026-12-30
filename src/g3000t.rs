@@ -49,9 +49,9 @@ pub const G3000T_ENV_SIZE: usize = 0x4000; // 16 KiB CONFIG_ENV_REDUNDANT
 pub const G3000T_VOL_ID_ENV: i32 = 1;
 pub const G3000T_VOL_ID_ENV_R: i32 = 2;
 pub const G3000T_VOL_ID_MODE: i32 = 3;
-pub const G3000T_VOL_NAME_ENV: &str = "g3000t_env";
-pub const G3000T_VOL_NAME_ENV_R: &str = "g3000t_env_r";
-pub const G3000T_VOL_NAME_MODE: &str = "g3000t_mode";
+pub const G3000T_VOL_NAME_ENV: &str = "uboot_env";
+pub const G3000T_VOL_NAME_ENV_R: &str = "uboot_env_r";
+pub const G3000T_VOL_NAME_MODE: &str = "uboot_mode";
 pub const G3000T_VOL_NAME_CFE: &str = "filestruct_cfe.bin";
 
 pub const G3000T_MTD0_BACKUP_PATH: &str = "/tmp/g3000t-mtd0-backup.bin";
@@ -612,12 +612,13 @@ pub fn encode_g3000t_redundant_env(base_mac: Option<[u8; 6]>, flags: u8) -> Resu
         );
         entries.push((b"ethaddr", mac.into_bytes()));
     }
-    entries.push((b"g3000t_boot_default", b"recovery".to_vec()));
+    entries.push((b"boot_default", b"recovery".to_vec()));
+    entries.push((b"bootcmd", b"bcm_boot".to_vec()));
     entries.push((b"httpd_dhcp", b"1".to_vec()));
     entries.push((b"httpd_dhcp_end", b"192.168.1.199".to_vec()));
     entries.push((b"httpd_dhcp_start", b"192.168.1.100".to_vec()));
     entries.push((b"ipaddr", b"192.168.1.1".to_vec()));
-    entries.push((b"loadaddr", b"0x01000000".to_vec()));
+    entries.push((b"loadaddr", b"0x08000000".to_vec()));
     entries.push((b"netmask", b"255.255.255.0".to_vec()));
 
     let mut buf = vec![0u8; G3000T_ENV_SIZE];
@@ -2023,8 +2024,8 @@ mod tests {
             .windows(b"ethaddr=02:aa:bb:cc:dd:ee\0".len())
             .any(|w| w == b"ethaddr=02:aa:bb:cc:dd:ee\0"));
         assert!(env_raw[5..G3000T_ENV_SIZE]
-            .windows(b"g3000t_boot_default=recovery\0".len())
-            .any(|w| w == b"g3000t_boot_default=recovery\0"));
+            .windows(b"boot_default=recovery\0".len())
+            .any(|w| w == b"boot_default=recovery\0"));
         assert_eq!(
             parsed_kfs1.get(G3000T_VOL_NAME_ENV_R).unwrap().0,
             G3000T_VOL_ID_ENV_R as u32

@@ -6,6 +6,7 @@ pub mod dtb;
 pub mod filestruct;
 pub mod g3000t;
 pub mod hash;
+pub mod hg_udp_rescue;
 pub mod image;
 pub mod lzma;
 pub mod uenv;

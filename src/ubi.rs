@@ -20,19 +20,50 @@ pub const MIN_CUSTOM_VOL_ID: i32 = 20;
 pub const MIN_STAGING_VOL_ID: i32 = 25;
 pub const MAX_VOL_ID: i32 = 127;
 
-pub const VOL_ID_TEWA_UBOOT: i32 = 20;
-pub const VOL_ID_TEWA_MODE: i32 = 21;
-pub const VOL_ID_TEWA_ENV: i32 = 22;
-pub const VOL_ID_TEWA_ENV_R: i32 = 23;
+pub const VOL_ID_UBOOT: i32 = 20;
+pub const VOL_ID_MODE: i32 = 21;
+pub const VOL_ID_ENV: i32 = 22;
+pub const VOL_ID_ENV_R: i32 = 23;
+pub const VOL_ID_OWRT: i32 = 24;
+pub const VOL_ID_ROOTFS_DATA: i32 = 25;
+pub const VOL_ID_FACTORY: i32 = 26;
 
-pub const VOL_NAME_TEWA_UBOOT: &str = "tewa_uboot";
-pub const VOL_NAME_TEWA_UBOOT_NEW: &str = "tewa_uboot.new";
-pub const VOL_NAME_TEWA_UBOOT_OLD: &str = "tewa_uboot.old";
-pub const VOL_NAME_TEWA_MODE: &str = "tewa_mode";
-pub const VOL_NAME_TEWA_ENV: &str = "tewa_env";
-pub const VOL_NAME_TEWA_ENV_R: &str = "tewa_env_r";
+pub const VOL_NAME_UBOOT: &str = "uboot";
+pub const VOL_NAME_UBOOT_NEW: &str = "uboot.new";
+pub const VOL_NAME_UBOOT_OLD: &str = "uboot.old";
+pub const VOL_NAME_MODE: &str = "uboot_mode";
+pub const VOL_NAME_ENV: &str = "uboot_env";
+pub const VOL_NAME_ENV_R: &str = "uboot_env_r";
+pub const VOL_NAME_OWRT: &str = "owrt";
+pub const VOL_NAME_ROOTFS_DATA: &str = "rootfs_data";
+pub const VOL_NAME_FACTORY: &str = "factory";
 
-pub const STOCK_BACKUP_VOL_NAMES: &[&str] = &["bob", "data", "rootfs2", "frwk2"];
+// Unified 4-byte LE boot mode cookies in `uboot_mode`
+pub const MODE_CUSTOM: u32 = 0x0000_0000;
+pub const MODE_STOCK_PERM: u32 = 0x5354_4f4b; // "STOK"
+pub const MODE_TRIAL_ONCE: u32 = 0x5452_5931; // "TRY1"
+
+// Backwards-compatible aliases
+pub const VOL_ID_TEWA_UBOOT: i32 = VOL_ID_UBOOT;
+pub const VOL_ID_TEWA_MODE: i32 = VOL_ID_MODE;
+pub const VOL_ID_TEWA_ENV: i32 = VOL_ID_ENV;
+pub const VOL_ID_TEWA_ENV_R: i32 = VOL_ID_ENV_R;
+pub const VOL_NAME_TEWA_UBOOT: &str = VOL_NAME_UBOOT;
+pub const VOL_NAME_TEWA_UBOOT_NEW: &str = VOL_NAME_UBOOT_NEW;
+pub const VOL_NAME_TEWA_UBOOT_OLD: &str = VOL_NAME_UBOOT_OLD;
+pub const VOL_NAME_TEWA_MODE: &str = VOL_NAME_MODE;
+pub const VOL_NAME_TEWA_ENV: &str = VOL_NAME_ENV;
+pub const VOL_NAME_TEWA_ENV_R: &str = VOL_NAME_ENV_R;
+
+/// FiberHome HG5382A3 OEM OS volumes (FLD boot chain metadata1/2 & bootfs1/2 are NEVER touched).
+pub const HG_OEM_OS_VOLUMES: &[(&str, i32)] = &[
+    ("rootfs1", 4),
+    ("rootfs2", 6),
+    ("felix1", 7),
+    ("felix2", 8),
+];
+
+pub const STOCK_BACKUP_VOL_NAMES: &[&str] = &["bob", "data", "rootfs1", "rootfs2", "frwk2", "felix1"];
 pub const RESERVED_STOCK_VOL_NAMES: &[&str] = &[
     "apps",
     "metadata1",
@@ -45,6 +76,8 @@ pub const RESERVED_STOCK_VOL_NAMES: &[&str] = &[
     "bob",
     "frwk1",
     "frwk2",
+    "felix1",
+    "felix2",
 ];
 
 const UBI_MAX_VOLUME_NAME: usize = 127;
@@ -687,13 +720,201 @@ pub fn sha256_volume(path: &Path, length: u64) -> io::Result<String> {
     Ok(hash::hex_lower(&hasher.finalize()))
 }
 
-pub fn install_phase_a_volumes(uboot_data: &[u8], stock_env: &UEnv) -> Result<PhaseAResult, String> {
+fn io_none(magic: u64, nr: u64) -> libc::Ioctl {
+    ((magic << IOC_TYPESHIFT) | (nr << IOC_NRSHIFT)) as libc::Ioctl
+}
+
+const UBI_IOCVOLRMBLK_NR: u64 = 8;
+
+/// Detach an active `ubiblock` device on `/dev/ubi0_<vol_id>` using kernel ioctl
+/// `UBI_IOCVOLRMBLK` (`_IO('O', 8)`), with zero external binary dependency.
+pub fn remove_ubiblock_if_present(vol_id: i32) -> Result<(), String> {
+    let blk = PathBuf::from(format!("/dev/ubiblock0_{vol_id}"));
+    if !blk.exists() {
+        return Ok(());
+    }
+    let vol_path = ensure_vol_node(UBI_DEV_INDEX, vol_id)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&vol_path)
+        .map_err(|e| format!("Opening {} for UBI_IOCVOLRMBLK failed: {e}", vol_path.display()))?;
+    let cmd = io_none(UBI_VOL_IOC_MAGIC, UBI_IOCVOLRMBLK_NR);
+    let rc = unsafe { libc::ioctl(file.as_raw_fd(), cmd) };
+    if rc < 0 {
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::ENOENT) {
+            return Err(format!(
+                "UBI_IOCVOLRMBLK on ubi0_{vol_id} failed: {err}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn is_vol_mounted(vol_id: i32, name: &str) -> bool {
+    let Ok(mounts) = fs::read_to_string("/proc/mounts") else {
+        return false;
+    };
+    let n1 = format!("ubi0:{name}");
+    let n2 = format!("ubi0_{vol_id}");
+    let n3 = format!("/dev/ubi0_{vol_id}");
+    let n4 = format!("/dev/ubiblock0_{vol_id}");
+    mounts.lines().any(|line| {
+        let src = line.split_whitespace().next().unwrap_or("");
+        src == n1 || src == n2 || src == n3 || src == n4
+    })
+}
+
+fn rmvol_hg_oem_os(ctrl: &File, vol_id: i32, name: &str) -> Result<(), String> {
+    if !HG_OEM_OS_VOLUMES
+        .iter()
+        .any(|&(n, id)| n == name && id == vol_id)
+    {
+        return Err(format!(
+            "Refusing to remove {name} (vol_id={vol_id}): not a known HG5382A3 OEM OS volume"
+        ));
+    }
+    let cmd = iow(UBI_IOC_MAGIC, 1, std::mem::size_of::<i32>());
+    let rc = unsafe { libc::ioctl(ctrl.as_raw_fd(), cmd, &vol_id) };
+    if rc < 0 {
+        return Err(format!(
+            "UBI_IOCRMVOL ({name}, vol_id={vol_id}) failed: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+/// Remove unmounted HG5382A3 OEM OS volumes (e.g. standby slot `rootfs2`/`felix2`),
+/// keeping the FLD boot chain (`metadata1/2`, `bootfs1/2`) and any mounted volumes intact.
+pub fn remove_unmounted_hg_oem_os_volumes() -> Result<Vec<String>, String> {
+    let ctrl = open_ubi_ctrl()?;
+    let mut removed = Vec::new();
+    for &(name, id) in HG_OEM_OS_VOLUMES {
+        let (_, vols) = discover_ubi0()?;
+        let Some(v) = vols.iter().find(|v| v.name == name && v.vol_id == id).cloned() else {
+            continue;
+        };
+        if is_vol_mounted(v.vol_id, &v.name) {
+            continue;
+        }
+        remove_ubiblock_if_present(v.vol_id)?;
+        rmvol_hg_oem_os(&ctrl, v.vol_id, &v.name)?;
+        removed.push(format!("{name}(vol_id={})", v.vol_id));
+    }
+    Ok(removed)
+}
+
+/// Remove all HG5382A3 OEM OS volumes (`rootfs1/2`, `felix1/2`), failing if any is mounted.
+pub fn remove_all_hg_oem_os_volumes() -> Result<Vec<String>, String> {
+    let ctrl = open_ubi_ctrl()?;
+    let mut removed = Vec::new();
+    for &(name, id) in HG_OEM_OS_VOLUMES {
+        let (_, vols) = discover_ubi0()?;
+        let Some(v) = vols.iter().find(|v| v.name == name && v.vol_id == id).cloned() else {
+            continue;
+        };
+        if is_vol_mounted(v.vol_id, &v.name) {
+            return Err(format!(
+                "Cannot remove mounted OEM volume '{name}' (vol_id={}); use --install-hg-stage1 while running OEM Linux",
+                v.vol_id
+            ));
+        }
+        remove_ubiblock_if_present(v.vol_id)?;
+        rmvol_hg_oem_os(&ctrl, v.vol_id, &v.name)?;
+        removed.push(format!("{name}(vol_id={})", v.vol_id));
+    }
+    Ok(removed)
+}
+
+/// Write a 4-byte LE boot mode cookie into `uboot_mode` (or legacy `tewa_mode`/`hg5382a3_mode`).
+pub fn write_mode_cookie(cookie: u32) -> Result<(String, i32), String> {
+    let (_, vols) = discover_ubi0()?;
+    let target = vols
+        .iter()
+        .find(|v| v.name == VOL_NAME_MODE)
+        .or_else(|| vols.iter().find(|v| v.name == "tewa_mode"))
+        .or_else(|| vols.iter().find(|v| v.name == "hg5382a3_mode"))
+        .ok_or_else(|| "No uboot_mode / tewa_mode / hg5382a3_mode volume found on ubi0".to_string())?;
+    assert_safe_vol_id(target.vol_id, &target.name)?;
+    vol_update_and_verify(target.vol_id, &target.name, &cookie.to_le_bytes())?;
+    Ok((target.name.clone(), target.vol_id))
+}
+
+/// Install or replace a named custom volume (`owrt` dynamic or `factory` static) at `vol_id >= 20`.
+pub fn install_named_data_volume(
+    name: &str,
+    preferred_id: i32,
+    data: &[u8],
+    static_vol: bool,
+) -> Result<(i32, String), String> {
+    assert_safe_vol_name(name)?;
+    let (info, vols) = discover_ubi0()?;
+    let leb = info.leb_size;
+    let ctrl = open_ubi_ctrl()?;
+
+    let existing = vols.iter().find(|v| v.name == name).cloned();
+    if let Some(ref ex) = existing {
+        assert_safe_vol_id(ex.vol_id, name)?;
+        if is_vol_mounted(ex.vol_id, name) {
+            return Err(format!("Cannot replace mounted volume '{name}'"));
+        }
+        remove_ubiblock_if_present(ex.vol_id)?;
+        rmvol(&ctrl, ex.vol_id, name)?;
+    }
+
+    let (info, vols) = discover_ubi0()?;
+    let need_pebs = (data.len() as u64).div_ceil(leb).max(1);
+    if info.avail_eraseblocks < need_pebs {
+        return Err(format!(
+            "Not enough free UBI PEBs for '{name}': need {need_pebs}, available {}",
+            info.avail_eraseblocks
+        ));
+    }
+    let vol_id = choose_free_vol_id(&vols, preferred_id, MIN_CUSTOM_VOL_ID)?;
+    mkvol(&ctrl, vol_id, (need_pebs * leb) as i64, static_vol, name)?;
+    let sha = vol_update_and_verify(vol_id, name, data)?;
+    Ok((vol_id, sha))
+}
+
+/// Create an empty dynamic `rootfs_data` volume (zero binary blobs!) using remaining
+/// space while reserving 2 PEBs for Linux `CONFIG_MTD_UBI_FASTMAP`.
+pub fn install_empty_rootfs_data_volume() -> Result<(i32, u64), String> {
+    let (info, vols) = discover_ubi0()?;
+    if let Some(ex) = vols.iter().find(|v| v.name == VOL_NAME_ROOTFS_DATA) {
+        return Ok((ex.vol_id, ex.reserved_ebs));
+    }
+    let pebs = info.avail_eraseblocks.saturating_sub(2);
+    if pebs < 8 {
+        return Err(format!(
+            "Not enough free PEBs for rootfs_data: {pebs} available after 2-PEB Fastmap reserve (need >= 8)"
+        ));
+    }
+    let ctrl = open_ubi_ctrl()?;
+    let vol_id = choose_free_vol_id(&vols, VOL_ID_ROOTFS_DATA, MIN_CUSTOM_VOL_ID)?;
+    mkvol(
+        &ctrl,
+        vol_id,
+        (pebs * info.leb_size) as i64,
+        false,
+        VOL_NAME_ROOTFS_DATA,
+    )?;
+    Ok((vol_id, pebs))
+}
+
+pub fn install_phase_a_volumes_with_opts(
+    uboot_data: &[u8],
+    stock_env: &UEnv,
+    initial_mode: u32,
+    boot_default: &str,
+) -> Result<PhaseAResult, String> {
     let (info, mut volumes) = discover_ubi0()?;
     let leb = info.leb_size;
     let ctrl = open_ubi_ctrl()?;
 
     // Clean up any stale staging/old volumes only if strictly vol_id >= 20.
-    for stale_name in [VOL_NAME_TEWA_UBOOT_NEW, VOL_NAME_TEWA_UBOOT_OLD] {
+    for stale_name in [VOL_NAME_UBOOT_NEW, VOL_NAME_UBOOT_OLD] {
         if let Some(stale) = volumes.iter().find(|v| v.name == stale_name).cloned() {
             assert_safe_vol_id(stale.vol_id, "cleanup stale volume")?;
             rmvol(&ctrl, stale.vol_id, stale_name)?;
@@ -701,31 +922,18 @@ pub fn install_phase_a_volumes(uboot_data: &[u8], stock_env: &UEnv) -> Result<Ph
         }
     }
 
-    // Refuse if any tewa_* name collides with a stock vol_id < 20.
-    for target in [
-        VOL_NAME_TEWA_UBOOT,
-        VOL_NAME_TEWA_MODE,
-        VOL_NAME_TEWA_ENV,
-        VOL_NAME_TEWA_ENV_R,
-    ] {
+    for target in [VOL_NAME_UBOOT, VOL_NAME_MODE, VOL_NAME_ENV, VOL_NAME_ENV_R] {
         if let Some(v) = volumes.iter().find(|v| v.name == target) {
             assert_safe_vol_id(v.vol_id, target)?;
         }
     }
 
-    // Calculate upfront PEB requirement before creating anything.
     let (info, volumes) = discover_ubi0()?;
     let uboot_pebs = uboot_reserved_pebs(uboot_data.len(), leb)?;
-    let existing_mode = volumes.iter().find(|v| v.name == VOL_NAME_TEWA_MODE).cloned();
-    let existing_env = volumes.iter().find(|v| v.name == VOL_NAME_TEWA_ENV).cloned();
-    let existing_env_r = volumes
-        .iter()
-        .find(|v| v.name == VOL_NAME_TEWA_ENV_R)
-        .cloned();
-    let existing_uboot = volumes
-        .iter()
-        .find(|v| v.name == VOL_NAME_TEWA_UBOOT)
-        .cloned();
+    let existing_mode = volumes.iter().find(|v| v.name == VOL_NAME_MODE).cloned();
+    let existing_env = volumes.iter().find(|v| v.name == VOL_NAME_ENV).cloned();
+    let existing_env_r = volumes.iter().find(|v| v.name == VOL_NAME_ENV_R).cloned();
+    let existing_uboot = volumes.iter().find(|v| v.name == VOL_NAME_UBOOT).cloned();
 
     let need_pebs = uboot_pebs
         + u64::from(existing_mode.is_none())
@@ -738,20 +946,19 @@ pub fn install_phase_a_volumes(uboot_data: &[u8], stock_env: &UEnv) -> Result<Ph
         ));
     }
 
-    // 1. Atomic staging install of static `tewa_uboot`.
+    // 1. Atomic staging install of static `uboot`.
     let staging_id = if existing_uboot.is_some() {
         choose_free_vol_id(&volumes, MIN_STAGING_VOL_ID, MIN_STAGING_VOL_ID)?
     } else {
-        choose_free_vol_id(&volumes, VOL_ID_TEWA_UBOOT, MIN_CUSTOM_VOL_ID)?
+        choose_free_vol_id(&volumes, VOL_ID_UBOOT, MIN_CUSTOM_VOL_ID)?
     };
     let uboot_bytes = (uboot_pebs * leb) as i64;
-    mkvol(&ctrl, staging_id, uboot_bytes, true, VOL_NAME_TEWA_UBOOT_NEW)?;
+    mkvol(&ctrl, staging_id, uboot_bytes, true, VOL_NAME_UBOOT_NEW)?;
 
-    let uboot_sha256 = match vol_update_and_verify(staging_id, VOL_NAME_TEWA_UBOOT_NEW, uboot_data)
-    {
+    let uboot_sha256 = match vol_update_and_verify(staging_id, VOL_NAME_UBOOT_NEW, uboot_data) {
         Ok(sha) => sha,
         Err(err) => {
-            let _ = rmvol(&ctrl, staging_id, VOL_NAME_TEWA_UBOOT_NEW);
+            let _ = rmvol(&ctrl, staging_id, VOL_NAME_UBOOT_NEW);
             return Err(err);
         }
     };
@@ -759,66 +966,61 @@ pub fn install_phase_a_volumes(uboot_data: &[u8], stock_env: &UEnv) -> Result<Ph
     let rename_res = if let Some(old) = existing_uboot {
         rnvol(
             &ctrl,
-            &[
-                (old.vol_id, VOL_NAME_TEWA_UBOOT_OLD),
-                (staging_id, VOL_NAME_TEWA_UBOOT),
-            ],
+            &[(old.vol_id, VOL_NAME_UBOOT_OLD), (staging_id, VOL_NAME_UBOOT)],
         )
-        .and_then(|()| rmvol(&ctrl, old.vol_id, VOL_NAME_TEWA_UBOOT_OLD))
+        .and_then(|()| rmvol(&ctrl, old.vol_id, VOL_NAME_UBOOT_OLD))
     } else {
-        rnvol(&ctrl, &[(staging_id, VOL_NAME_TEWA_UBOOT)])
+        rnvol(&ctrl, &[(staging_id, VOL_NAME_UBOOT)])
     };
     if let Err(err) = rename_res {
-        let _ = rmvol(&ctrl, staging_id, VOL_NAME_TEWA_UBOOT_NEW);
+        let _ = rmvol(&ctrl, staging_id, VOL_NAME_UBOOT_NEW);
         return Err(err);
     }
 
-    // Refresh list after tewa_uboot creation/swap.
     let (_, volumes) = discover_ubi0()?;
 
-    // 2. Ensure `tewa_mode` (vol_id=21, dynamic, 1 LEB, initialized to 4 zero bytes).
+    // 2. Ensure `uboot_mode` (vol_id=21, dynamic, 1 LEB).
     let mode_vol_id = if let Some(existing) = existing_mode {
-        assert_safe_vol_id(existing.vol_id, VOL_NAME_TEWA_MODE)?;
+        assert_safe_vol_id(existing.vol_id, VOL_NAME_MODE)?;
         if existing.vol_type != "dynamic" {
             return Err(format!(
-                "Existing tewa_mode (vol_id={}) is not dynamic ({})",
+                "Existing uboot_mode (vol_id={}) is not dynamic ({})",
                 existing.vol_id, existing.vol_type
             ));
         }
         existing.vol_id
     } else {
-        let id = choose_free_vol_id(&volumes, VOL_ID_TEWA_MODE, MIN_CUSTOM_VOL_ID)?;
-        mkvol(&ctrl, id, leb as i64, false, VOL_NAME_TEWA_MODE)?;
+        let id = choose_free_vol_id(&volumes, VOL_ID_MODE, MIN_CUSTOM_VOL_ID)?;
+        mkvol(&ctrl, id, leb as i64, false, VOL_NAME_MODE)?;
         id
     };
-    vol_update_and_verify(mode_vol_id, VOL_NAME_TEWA_MODE, &[0u8; 4])?;
+    vol_update_and_verify(mode_vol_id, VOL_NAME_MODE, &initial_mode.to_le_bytes())?;
 
-    // Refresh list before creating env volumes.
     let (_, volumes) = discover_ubi0()?;
 
-    // 3. Ensure `tewa_env` (vol_id=22) and `tewa_env_r` (vol_id=23), dynamic, 1 LEB each.
+    // 3. Ensure `uboot_env` (vol_id=22) and `uboot_env_r` (vol_id=23), dynamic, 1 LEB each.
     let mut env_seeded = false;
     let env_vol_id = if let Some(existing) = existing_env {
-        assert_safe_vol_id(existing.vol_id, VOL_NAME_TEWA_ENV)?;
+        assert_safe_vol_id(existing.vol_id, VOL_NAME_ENV)?;
         existing.vol_id
     } else {
-        let id = choose_free_vol_id(&volumes, VOL_ID_TEWA_ENV, MIN_CUSTOM_VOL_ID)?;
-        mkvol(&ctrl, id, leb as i64, false, VOL_NAME_TEWA_ENV)?;
-        let blob = uenv::encode_tewa_redundant_env(stock_env, 1)?;
-        vol_update_and_verify(id, VOL_NAME_TEWA_ENV, &blob)?;
+        let id = choose_free_vol_id(&volumes, VOL_ID_ENV, MIN_CUSTOM_VOL_ID)?;
+        mkvol(&ctrl, id, leb as i64, false, VOL_NAME_ENV)?;
+        let blob = uenv::encode_redundant_env(stock_env, boot_default, 1)?;
+        vol_update_and_verify(id, VOL_NAME_ENV, &blob)?;
         env_seeded = true;
         id
     };
 
     let (_, volumes) = discover_ubi0()?;
     let env_r_vol_id = if let Some(existing) = existing_env_r {
-        assert_safe_vol_id(existing.vol_id, VOL_NAME_TEWA_ENV_R)?;
+        assert_safe_vol_id(existing.vol_id, VOL_NAME_ENV_R)?;
         existing.vol_id
     } else {
-        let id = choose_free_vol_id(&volumes, VOL_ID_TEWA_ENV_R, MIN_CUSTOM_VOL_ID)?;
-        mkvol(&ctrl, id, leb as i64, false, VOL_NAME_TEWA_ENV_R)?;
-        let blob = uenv::encode_tewa_redundant_env(stock_env, 0)?;
-        vol_update_and_verify(id, VOL_NAME_TEWA_ENV_R, &blob)?;
+        let id = choose_free_vol_id(&volumes, VOL_ID_ENV_R, MIN_CUSTOM_VOL_ID)?;
+        mkvol(&ctrl, id, leb as i64, false, VOL_NAME_ENV_R)?;
+        let blob = uenv::encode_redundant_env(stock_env, boot_default, 0)?;
+        vol_update_and_verify(id, VOL_NAME_ENV_R, &blob)?;
         env_seeded = true;
         id
     };
@@ -832,6 +1034,10 @@ pub fn install_phase_a_volumes(uboot_data: &[u8], stock_env: &UEnv) -> Result<Ph
         env_r_vol_id,
         env_seeded,
     })
+}
+
+pub fn install_phase_a_volumes(uboot_data: &[u8], stock_env: &UEnv) -> Result<PhaseAResult, String> {
+    install_phase_a_volumes_with_opts(uboot_data, stock_env, MODE_CUSTOM, "recovery")
 }
 
 #[cfg(test)]

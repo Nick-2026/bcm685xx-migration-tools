@@ -11,7 +11,7 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
-use bcm685xx_migration_tools::{filestruct, g3000t, hash, image, uenv};
+use bcm685xx_migration_tools::{board::BoardProfile, filestruct, g3000t, hash, image, uenv};
 
 fn env_path(var: &str) -> Option<PathBuf> {
     let val = env::var(var).ok()?;
@@ -79,7 +79,7 @@ fn patches_real_loader_preserves_siblings_and_round_trips_uninstall() {
     assert_eq!(plan.old_copy0_crc, orig_info.copy0_crc);
     assert_eq!(plan.old_copy1_crc, orig_info.copy1_crc);
     assert!(plan.new_active_bytes < uenv::UENV_MAX_ACTIVE_BYTES);
-    assert_eq!(plan.new_bootcmd, uenv::TEWA_BOOTCMD);
+    assert_eq!(plan.new_bootcmd, uenv::BCM_BOOTCMD);
 
     // Apply PEB 5 then PEB 2 to a copy of the live 2 MiB loader.
     let mut migrated = live.clone();
@@ -123,7 +123,7 @@ fn patches_real_loader_preserves_siblings_and_round_trips_uninstall() {
         }
     }
 
-    // Verify redundant tewa_env seed strips trailing `\n` from ethaddr.
+    // Verify redundant uboot_env seed strips trailing `\n` from ethaddr.
     let trimmed_eth: Vec<u8> = orig_eth
         .iter()
         .copied()
@@ -132,7 +132,7 @@ fn patches_real_loader_preserves_siblings_and_round_trips_uninstall() {
     let mut expected_kv = b"ethaddr=".to_vec();
     expected_kv.extend_from_slice(&trimmed_eth);
     expected_kv.push(0);
-    let env_seed = uenv::encode_tewa_redundant_env(&plan.base_env, 1).unwrap();
+    let env_seed = uenv::encode_redundant_env(&plan.base_env, "recovery", 1).unwrap();
     let seed_crc = u32::from_le_bytes(env_seed[0..4].try_into().unwrap());
     assert_eq!(seed_crc, hash::crc32(&env_seed[5..]));
     assert!(
@@ -242,5 +242,32 @@ fn parses_and_rebuilds_real_g3000t_filestruct_and_mtd0_if_configured() {
         let (prepared, plan) = g3000t::prepare_stage1_mtd0(mtd0, mtd0).unwrap();
         assert_eq!(prepared, mtd0);
         assert_eq!(plan.mirrors_updated, g3000t::CANONICAL_NVRAM_MIRRORS);
+    }
+}
+
+#[test]
+fn validates_cross_board_uboot_matrix_if_configured() {
+    let Some(out_dir) = env_path("BCM685XX_TEST_UBOOT_OUTPUT_DIR") else {
+        eprintln!("skipping optional U-Boot output matrix test (set BCM685XX_TEST_UBOOT_OUTPUT_DIR)");
+        return;
+    };
+    let cases = [
+        ("tewa-1108v", BoardProfile::Tewa1108v),
+        ("fiberhome-hg5382a3", BoardProfile::FiberhomeHg5382a3),
+        ("sony-g3000t", BoardProfile::SonyG3000t),
+    ];
+    for (dir_name, expected_board) in cases {
+        let bin = fs::read(out_dir.join(dir_name).join("u-boot.bin")).expect("read u-boot.bin");
+        let info = image::validate_uboot_for_board(&bin, expected_board)
+            .unwrap_or_else(|e| panic!("{dir_name}/u-boot.bin failed for {expected_board:?}: {e}"));
+        assert!(info.banner.starts_with("U-Boot "));
+        for (_, other_board) in cases {
+            if other_board != expected_board {
+                assert!(
+                    image::validate_uboot_for_board(&bin, other_board).is_err(),
+                    "{dir_name}/u-boot.bin MUST be rejected for {other_board:?}"
+                );
+            }
+        }
     }
 }

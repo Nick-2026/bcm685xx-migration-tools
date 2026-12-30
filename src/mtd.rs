@@ -368,6 +368,22 @@ impl MtdDevice {
         }
         Ok(())
     }
+
+    /// Erase every good eraseblock in this MTD partition (skipping factory bad blocks).
+    pub fn erase_all(&self) -> io::Result<u64> {
+        let mut erased = 0u64;
+        let mut off = 0u64;
+        while off < self.partition.size {
+            if self.is_bad(off)? {
+                off += self.erase_size;
+                continue;
+            }
+            self.erase(off)?;
+            erased += 1;
+            off += self.erase_size;
+        }
+        Ok(erased)
+    }
 }
 
 #[cfg(test)]
