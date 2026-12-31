@@ -20,7 +20,7 @@
     .top button { flex: none; padding: 7px 12px; font-size: 13px; }
     .steps { display: flex; flex-wrap: wrap; gap: 24px; padding: 0; margin: 22px 0 0; list-style: none; color: #667085; font-size: 14px; }
     .steps [aria-current=step] { color: #1869b7; font-weight: 650; }
-    .step[hidden], button[hidden], a[hidden], div[hidden], p[hidden], label[hidden] { display: none; }
+    [hidden] { display: none !important; }
     table { width: 100%; border-collapse: collapse; font-size: 14px; }
     th, td { padding: 9px 8px; border-bottom: 1px solid #edf0f2; text-align: left; vertical-align: middle; }
     th { color: #56616f; font-weight: 600; }
@@ -430,10 +430,10 @@ form.addEventListener('submit', async event => {
       preflashWrap.hidden = false;
       errRollbackWrap.hidden = false;
     }
-  } catch (_) {
+  } catch (err) {
     delete statusEl.dataset.t;
     statusEl.className = 'error';
-    statusEl.textContent = 'Network request failed';
+    statusEl.textContent = err && err.message ? `Network request failed: ${err.message}` : 'Network request failed';
   }
   busy = false;
   back.disabled = false;
@@ -452,9 +452,9 @@ async function runRollback(targetStatus) {
     const data = await resp.json().catch(() => ({ message: `HTTP ${resp.status}` }));
     targetStatus.className = resp.ok ? 'ok' : 'error';
     targetStatus.textContent = data.message || `HTTP ${resp.status}`;
-  } catch (_) {
+  } catch (err) {
     targetStatus.className = 'error';
-    targetStatus.textContent = 'Network request failed';
+    targetStatus.textContent = err && err.message ? `Network request failed: ${err.message}` : 'Network request failed';
   }
   busy = false;
   rollbackBtn.disabled = false;
@@ -473,9 +473,9 @@ rebootBtn.addEventListener('click', async () => {
     const data = await resp.json().catch(() => ({ message: `HTTP ${resp.status}` }));
     doneStatusEl.className = resp.ok ? 'ok' : 'error';
     doneStatusEl.textContent = resp.ok ? t('rebooting') : (data.message || `HTTP ${resp.status}`);
-  } catch (_) {
+  } catch (err) {
     doneStatusEl.className = 'error';
-    doneStatusEl.textContent = 'Network request failed';
+    doneStatusEl.textContent = err && err.message ? `Network request failed: ${err.message}` : 'Network request failed';
     rebootBtn.disabled = false;
     rollbackBtn.disabled = false;
   }

@@ -76,6 +76,128 @@ const MEMGETBADBLOCK: u64 = 11;
 
 pub const MTD_WRITEABLE: u32 = 0x400;
 
+/// FiberHome OEM Linux 4.19 board control device (`fhdrv_kdrv_board.ko`).
+pub const FHDRV_BOARD_DEV: &str = "/dev/fhdrv_kdrv_board";
+const FHDRV_FLASH_SET_NR: u64 = 0x19;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct FhdrvFlashSetReq {
+    part: u32,
+    flag: u32,
+}
+
+fn fhdrv_flash_set_ioctl() -> libc::Ioctl {
+    ((IOC_WRITE << IOC_DIRSHIFT)
+        | ((b'S' as u64) << IOC_TYPESHIFT)
+        | (FHDRV_FLASH_SET_NR << IOC_NRSHIFT)
+        | ((std::mem::size_of::<FhdrvFlashSetReq>() as u64) << IOC_SIZESHIFT))
+        as libc::Ioctl
+}
+
+pub fn fhdrv_board_present() -> bool {
+    std::path::Path::new(FHDRV_BOARD_DEV).exists()
+}
+
+/// RAII guard for FiberHome OEM Linux 4.19 (`fhdrv_kdrv_board.ko` + `fhdrv_kdrv_board_impl2.ko`).
+///
+/// FiberHome kernels keep `MTD_WRITEABLE` set in sysfs flags while overwriting three private
+/// magic words in `struct mtd_info` (`+0x04/+0x0c/+0x10`) with `0x56` at boot, causing
+/// `mtdchar_open(O_RDWR)` and `ubi_cdev_ioctl`/`ubi_vol_cdev_write` to return `-EACCES`.
+///
+/// Issuing `_IOW('S', 0x19, { part: 0x100 | mtd_index, flag: 0 })` (`0x40085319`) on
+/// `/dev/fhdrv_kdrv_board` invokes `fhdrv_kdrv_flash_partition(mtd_index, 0)` directly
+/// without any out-of-tree kernel module. `Drop` restores the lock (`flag: 1`).
+///
+/// On systems without `/dev/fhdrv_kdrv_board` (TEWA-1108V, Sony G3000T, OpenWrt), this guard
+/// is a transparent no-op.
+pub struct FhMtdUnlockGuard {
+    file: Option<File>,
+    unlocked: Vec<u32>,
+}
+
+impl FhMtdUnlockGuard {
+    pub fn unlock(mtd_indices: &[u32]) -> Result<Self, String> {
+        let file = match OpenOptions::new().read(true).write(true).open(FHDRV_BOARD_DEV) {
+            Ok(f) => f,
+            Err(e)
+                if matches!(
+                    e.raw_os_error(),
+                    Some(libc::ENOENT | libc::ENXIO | libc::ENODEV)
+                ) =>
+            {
+                return Ok(Self {
+                    file: None,
+                    unlocked: Vec::new(),
+                });
+            }
+            Err(e) => {
+                return Err(format!("Opening {FHDRV_BOARD_DEV} failed: {e}"));
+            }
+        };
+
+        let cmd = fhdrv_flash_set_ioctl();
+        let mut guard = Self {
+            file: Some(file),
+            unlocked: Vec::new(),
+        };
+
+        for &idx in mtd_indices {
+            if idx > 0xff || guard.unlocked.contains(&idx) {
+                continue;
+            }
+            let req = FhdrvFlashSetReq {
+                part: 0x100 | idx,
+                flag: 0,
+            };
+            let fd = guard.file.as_ref().expect("open").as_raw_fd();
+            let rc = unsafe { libc::ioctl(fd, cmd, &req) };
+            if rc < 0 {
+                let err = io::Error::last_os_error();
+                return Err(format!(
+                    "Unlocking mtd{idx} via {FHDRV_BOARD_DEV} (0x40085319, part=0x{:x}) failed: {err}",
+                    req.part
+                ));
+            }
+            guard.unlocked.push(idx);
+        }
+        Ok(guard)
+    }
+
+    pub fn unlock_named(partitions: &[Partition], names: &[&str]) -> Result<Self, String> {
+        let mut indices = Vec::new();
+        for &name in names {
+            if let Ok(part) = find_named_physical(partitions, name) {
+                indices.push(part.index);
+            }
+        }
+        Self::unlock(&indices)
+    }
+
+    pub fn unlocked_indices(&self) -> &[u32] {
+        &self.unlocked
+    }
+}
+
+impl Drop for FhMtdUnlockGuard {
+    fn drop(&mut self) {
+        let Some(ref file) = self.file else {
+            return;
+        };
+        let cmd = fhdrv_flash_set_ioctl();
+        let fd = file.as_raw_fd();
+        for &idx in &self.unlocked {
+            let req = FhdrvFlashSetReq {
+                part: 0x100 | idx,
+                flag: 1,
+            };
+            unsafe {
+                let _ = libc::ioctl(fd, cmd, &req);
+            }
+        }
+    }
+}
+
 const MTD_NANDFLASH: u8 = 4;
 const MTD_MLCNANDFLASH: u8 = 8;
 
@@ -395,6 +517,16 @@ mod tests {
         assert_eq!(ioctl_number(IOC_READ, MEMGETINFO, 32), 0x8020_4d01);
         assert_eq!(ioctl_number(IOC_WRITE, MEMERASE, 8), 0x4008_4d02);
         assert_eq!(ioctl_number(IOC_WRITE, MEMGETBADBLOCK, 8), 0x4008_4d0b);
+        assert_eq!(std::mem::size_of::<FhdrvFlashSetReq>(), 8);
+        assert_eq!(fhdrv_flash_set_ioctl(), 0x4008_5319);
+    }
+
+    #[test]
+    fn fhdrv_unlock_guard_is_noop_when_device_absent() {
+        if !fhdrv_board_present() {
+            let guard = FhMtdUnlockGuard::unlock(&[1, 2]).unwrap();
+            assert!(guard.unlocked_indices().is_empty());
+        }
     }
 
     #[test]

@@ -124,6 +124,11 @@ pub fn check_system(board: BoardProfile) -> Result<String, String> {
         "physical MTD partitions: {} (skipped {gluebi_count} gluebi)\n",
         physical.len()
     ));
+    if mtd::fhdrv_board_present() {
+        out.push_str(
+            "fhdrv_kdrv_board: present (FiberHome kernel MTD write-lock active; auto-unlocked via 0x40085319 during flash)\n",
+        );
+    }
     for p in &physical {
         out.push_str(&format!(
             "  mtd{}: \"{}\" size={} erase={} writable={}\n",
@@ -299,6 +304,7 @@ pub fn install_for_board(board: BoardProfile, upload: &[u8]) -> Result<InstallRe
     let img = image::validate_uboot_for_board(upload, board)?;
 
     let all_mtd = mtd::discover_partitions().map_err(|e| format!("Reading /proc/mtd failed: {e}"))?;
+    let _fh_unlock = mtd::FhMtdUnlockGuard::unlock_named(&all_mtd, &["loader", "image"])?;
     let loader_part = mtd::find_loader_partition(&all_mtd)?;
     if !loader_part.writeable() {
         return Err(format!(
@@ -418,6 +424,7 @@ pub fn install_hg_stage1(
     }
 
     let all_mtd = mtd::discover_partitions().map_err(|e| format!("Reading /proc/mtd failed: {e}"))?;
+    let _fh_unlock = mtd::FhMtdUnlockGuard::unlock_named(&all_mtd, &["loader", "image"])?;
     let loader_part = mtd::find_loader_partition(&all_mtd)?;
     if !loader_part.writeable() {
         return Err(format!("{} is read-only", loader_part.path.display()));
@@ -528,6 +535,8 @@ pub fn install_hg_full(uboot: &[u8], openwrt: &[u8], factory: &[u8]) -> Result<S
     }
 
     let all_mtd = mtd::discover_partitions().map_err(|e| format!("Reading /proc/mtd failed: {e}"))?;
+    let _fh_unlock =
+        mtd::FhMtdUnlockGuard::unlock_named(&all_mtd, &["loader", "image", "ipg", "factory"])?;
     let loader_part = mtd::find_loader_partition(&all_mtd)?;
     if !loader_part.writeable() {
         return Err(format!("{} is read-only", loader_part.path.display()));
@@ -625,6 +634,7 @@ pub fn gen_final_hg_loader(in_path: &Path, out_path: &Path) -> Result<String, St
 pub fn uninstall() -> Result<SimpleReport, String> {
     require_root()?;
     let all_mtd = mtd::discover_partitions().map_err(|e| format!("Reading /proc/mtd failed: {e}"))?;
+    let _fh_unlock = mtd::FhMtdUnlockGuard::unlock_named(&all_mtd, &["loader"])?;
     let loader_part = mtd::find_loader_partition(&all_mtd)?;
     if !loader_part.writeable() {
         return Err(format!(
@@ -672,6 +682,7 @@ pub fn rollback() -> Result<SimpleReport, String> {
     let (peb5, peb2, check) = uenv::validate_backup_loader(&backup)?;
 
     let all_mtd = mtd::discover_partitions().map_err(|e| format!("Reading /proc/mtd failed: {e}"))?;
+    let _fh_unlock = mtd::FhMtdUnlockGuard::unlock_named(&all_mtd, &["loader"])?;
     let loader_part = mtd::find_loader_partition(&all_mtd)?;
     if !loader_part.writeable() {
         return Err(format!(

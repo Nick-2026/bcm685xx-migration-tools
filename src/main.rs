@@ -1120,6 +1120,9 @@ mod linux_app {
                 if unsafe { libc::geteuid() } != 0 {
                     return Err("Setting uboot_mode cookie requires root privileges".into());
                 }
+                let all_mtd = mtd::discover_partitions()
+                    .map_err(|e| format!("Reading /proc/mtd failed: {e}"))?;
+                let _fh_unlock = mtd::FhMtdUnlockGuard::unlock_named(&all_mtd, &["image"])?;
                 let (vol_name, vol_id) = ubi::write_mode_cookie(cookie)?;
                 println!("Wrote mode cookie {label} (0x{cookie:08x}) to {vol_name} (ubi0_{vol_id}).");
                 Ok(())

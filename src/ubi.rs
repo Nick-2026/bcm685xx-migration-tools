@@ -5,6 +5,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -728,10 +729,12 @@ const UBI_IOCVOLRMBLK_NR: u64 = 8;
 
 /// Detach an active `ubiblock` device on `/dev/ubi0_<vol_id>` using kernel ioctl
 /// `UBI_IOCVOLRMBLK` (`_IO('O', 8)`), with zero external binary dependency.
-pub fn remove_ubiblock_if_present(vol_id: i32) -> Result<(), String> {
+/// Returns `Ok(true)` if removed or not present, `Ok(false)` if the kernel reports `EBUSY`
+/// (volume is mounted/in-use), or `Err(...)` on any other error.
+fn try_remove_ubiblock_if_present(vol_id: i32) -> Result<bool, String> {
     let blk = PathBuf::from(format!("/dev/ubiblock0_{vol_id}"));
     if !blk.exists() {
-        return Ok(());
+        return Ok(true);
     }
     let vol_path = ensure_vol_node(UBI_DEV_INDEX, vol_id)?;
     let file = OpenOptions::new()
@@ -743,30 +746,60 @@ pub fn remove_ubiblock_if_present(vol_id: i32) -> Result<(), String> {
     let rc = unsafe { libc::ioctl(file.as_raw_fd(), cmd) };
     if rc < 0 {
         let err = io::Error::last_os_error();
-        if err.raw_os_error() != Some(libc::ENOENT) {
-            return Err(format!(
-                "UBI_IOCVOLRMBLK on ubi0_{vol_id} failed: {err}"
-            ));
+        if err.raw_os_error() == Some(libc::ENOENT) {
+            return Ok(true);
         }
+        if err.raw_os_error() == Some(libc::EBUSY) {
+            return Ok(false);
+        }
+        return Err(format!(
+            "UBI_IOCVOLRMBLK on ubi0_{vol_id} failed: {err}"
+        ));
+    }
+    Ok(true)
+}
+
+pub fn remove_ubiblock_if_present(vol_id: i32) -> Result<(), String> {
+    if !try_remove_ubiblock_if_present(vol_id)? {
+        return Err(format!(
+            "UBI_IOCVOLRMBLK on ubi0_{vol_id} failed: Device or resource busy"
+        ));
     }
     Ok(())
 }
 
 pub fn is_vol_mounted(vol_id: i32, name: &str) -> bool {
-    let Ok(mounts) = fs::read_to_string("/proc/mounts") else {
-        return false;
-    };
-    let n1 = format!("ubi0:{name}");
-    let n2 = format!("ubi0_{vol_id}");
-    let n3 = format!("/dev/ubi0_{vol_id}");
-    let n4 = format!("/dev/ubiblock0_{vol_id}");
-    mounts.lines().any(|line| {
-        let src = line.split_whitespace().next().unwrap_or("");
-        src == n1 || src == n2 || src == n3 || src == n4
-    })
+    if let Ok(mounts) = fs::read_to_string("/proc/mounts") {
+        let n1 = format!("ubi0:{name}");
+        let n2 = format!("ubi0_{vol_id}");
+        let n3 = format!("/dev/ubi0_{vol_id}");
+        let n4 = format!("/dev/ubiblock0_{vol_id}");
+        if mounts.lines().any(|line| {
+            let src = line.split_whitespace().next().unwrap_or("");
+            src == n1 || src == n2 || src == n3 || src == n4
+        }) {
+            return true;
+        }
+    }
+    // Broadcom OEM Linux 4.19 often reports rootfs as `/dev/root` in /proc/mounts, hiding
+    // `/dev/ubiblock0_4`. Compare root's `st_dev` against `/dev/ubiblock0_{vol_id}`'s `st_rdev`.
+    let blk = format!("/dev/ubiblock0_{vol_id}");
+    if let (Ok(root_meta), Ok(blk_meta)) = (fs::metadata("/"), fs::metadata(&blk))
+        && blk_meta.rdev() != 0
+        && root_meta.dev() == blk_meta.rdev()
+    {
+        return true;
+    }
+    if let Ok(cmdline) = fs::read_to_string("/proc/cmdline") {
+        let root_blk = format!("root=/dev/ubiblock0_{vol_id}");
+        if cmdline.split_whitespace().any(|tok| tok == root_blk) {
+            return true;
+        }
+    }
+    false
 }
 
-fn rmvol_hg_oem_os(ctrl: &File, vol_id: i32, name: &str) -> Result<(), String> {
+fn rmvol_hg_oem_os(ctrl: &File, vol_id: i32, name: &str) -> Result<bool, String> {
     if !HG_OEM_OS_VOLUMES
         .iter()
         .any(|&(n, id)| n == name && id == vol_id)
@@ -778,16 +811,19 @@ fn rmvol_hg_oem_os(ctrl: &File, vol_id: i32, name: &str) -> Result<(), String> {
     let cmd = iow(UBI_IOC_MAGIC, 1, std::mem::size_of::<i32>());
     let rc = unsafe { libc::ioctl(ctrl.as_raw_fd(), cmd, &vol_id) };
     if rc < 0 {
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EBUSY) {
+            return Ok(false);
+        }
         return Err(format!(
-            "UBI_IOCRMVOL ({name}, vol_id={vol_id}) failed: {}",
-            io::Error::last_os_error()
+            "UBI_IOCRMVOL ({name}, vol_id={vol_id}) failed: {err}"
         ));
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Remove unmounted HG5382A3 OEM OS volumes (e.g. standby slot `rootfs2`/`felix2`),
-/// keeping the FLD boot chain (`metadata1/2`, `bootfs1/2`) and any mounted volumes intact.
+/// keeping the FLD boot chain (`metadata1/2`, `bootfs1/2`) and any mounted/busy volumes intact.
 pub fn remove_unmounted_hg_oem_os_volumes() -> Result<Vec<String>, String> {
     let ctrl = open_ubi_ctrl()?;
     let mut removed = Vec::new();
@@ -799,8 +835,12 @@ pub fn remove_unmounted_hg_oem_os_volumes() -> Result<Vec<String>, String> {
         if is_vol_mounted(v.vol_id, &v.name) {
             continue;
         }
-        remove_ubiblock_if_present(v.vol_id)?;
-        rmvol_hg_oem_os(&ctrl, v.vol_id, &v.name)?;
+        if !try_remove_ubiblock_if_present(v.vol_id)? {
+            continue;
+        }
+        if !rmvol_hg_oem_os(&ctrl, v.vol_id, &v.name)? {
+            continue;
+        }
         removed.push(format!("{name}(vol_id={})", v.vol_id));
     }
     Ok(removed)
@@ -822,7 +862,12 @@ pub fn remove_all_hg_oem_os_volumes() -> Result<Vec<String>, String> {
             ));
         }
         remove_ubiblock_if_present(v.vol_id)?;
-        rmvol_hg_oem_os(&ctrl, v.vol_id, &v.name)?;
+        if !rmvol_hg_oem_os(&ctrl, v.vol_id, &v.name)? {
+            return Err(format!(
+                "Cannot remove busy OEM volume '{name}' (vol_id={}); use --install-hg-stage1 while running OEM Linux",
+                v.vol_id
+            ));
+        }
         removed.push(format!("{name}(vol_id={})", v.vol_id));
     }
     Ok(removed)
