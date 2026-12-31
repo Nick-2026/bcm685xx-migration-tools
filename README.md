@@ -1,3 +1,6 @@
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+> 🌐 Language: **English** | [简体中文](README.zh-CN.md)
+
 # bcm685xx-migration-tools
 
 100% pure-source Rust solderless (no-disassembly) privileged migration & rescue utility
@@ -43,6 +46,35 @@ Legacy volume names (`tewa_*`, `hg5382a3_*`, `g3000t_*`) remain supported at run
   - `--set-bootflag <slot1|slot2|try1|try2>` — (Sony G3000T) safely update `mtd12` bytes `7..9`.
   - `--uninstall` — restore stock boot path (`PEB 5 -> PEB 2` or G3000T rollback).
   - `--no-reboot` — skip automatic reboot after `--install*`.
+
+## FiberHome HG5382A3 Quick-Start Guide (Stock -> Full 253 MiB ImmortalWrt)
+
+1. **Connect Ethernet & Enable Telnet**:
+   - Connect PC directly to **LAN2** (recommended; works in OEM U-Boot UDP rescue, custom U-Boot 2026.07, and OpenWrt) and set PC IP to `192.168.1.2/24` (or DHCP).
+   - Enable stock Telnet with the router's 12-character uppercase MAC (without colons, printed on the bottom label):
+     ```sh
+     curl "http://192.168.1.1/cgi-bin/telnetenable.cgi?telnetenable=1&key=<12-CHAR-UPPERCASE-MAC>"
+     ```
+   - Log in via Telnet (`192.168.1.1:23`) and escalate to root (`<LAST6>` = last 6 uppercase hex digits of MAC):
+     - Login: `admin` / `Fh@<LAST6>` (on China Mobile `CM` firmware this drops to `uid=1000` where `chmod`/`dd` return `Operation not permitted`)
+     - Escalate: `su` -> password `hg2x0<LAST6>` -> verify `uid=0(root)`
+2. **Transfer Tool & Run Web Wizard**:
+   - Stock `/bin/curl` fails (`libssl.so.1.1` missing). Transfer `bcm685xx-migration-tools` to `/tmp/mig` via `/fhrom/bin/wget`, `tftp`, or a firewall-proof reverse push with `busybox tcpsvd` on the router (`busybox tcpsvd 0.0.0.0 9001 sh -c 'cat > /tmp/mig'` -> `nc -N 192.168.1.1 9001 < bcm685xx-migration-tools`).
+   - Run `chmod +x /tmp/mig && /tmp/mig --listen 0.0.0.0:3333`.
+3. **Full Backup & Stage-1 U-Boot Migration (`http://192.168.1.1:3333`)**:
+   - Download & SHA-256 verify **`mtd0` (`brcmnand.0`, full 256 MiB NAND)**, **`mtd1` (`loader`)**, and **`mtd4` (`factory`, JFFS2 BOSA cal + MAC/SN)**.
+   - Build `factory.bin` on your PC:
+     ```sh
+     bcm685xx-factory build --board fiberhome-hg5382a3 \
+       --loader mtd1-loader.bin --oem-factory mtd4-factory.bin -o factory.bin
+     ```
+   - Upload `fiberhome-hg5382a3/u-boot.bin`, click **Start migration**, then **Reboot router now**.
+4. **U-Boot 2026.07 Web Recovery (`http://192.168.1.1/`)**:
+   - Custom U-Boot automatically boots in stock-safe **164 MiB mode** (preserving stock `ipg` & `factory` MTDs until `factory.bin` is imported).
+   - **Factory 板级数据**: Upload `factory.bin` (64 KiB). *(If `image` has 0 free PEBs due to factory bad blocks, run **UBI 管理 → 安全重建 UBI** once first — it safely frees ~135 MiB inside 164 MiB without touching raw `factory` MTD — then upload `factory.bin`.)*
+   - **UBI 管理**: Click **安全重建 UBI 并扩容至 253 MiB** — once `factory` is valid, U-Boot cleans stock volumes, erases `ipg` + raw `factory`, atomically updates `loader` PEB 5 -> PEB 2 to the 3-partition 253 MiB `mtdparts`, and re-attaches full **253 MiB (~235 MiB free)** `ubi0`.
+   - **固件升级**: Upload `immortalwrt-bcmbca-generic-fiberhome_hg5382a3-squashfs-sysupgrade.itb` (auto-creates `rootfs_data` overlay).
+   - **启动管理**: Set default boot to **OpenWrt**, click **立即启动 OpenWrt**!
 
 ## Build & Test
 

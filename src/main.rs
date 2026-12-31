@@ -173,7 +173,7 @@ mod linux_app {
             let badge = if (board == BoardProfile::SonyG3000t
                 && g3000t::is_recommended_backup_mtd(&p.name))
                 || (board == BoardProfile::FiberhomeHg5382a3
-                    && matches!(p.name.as_str(), "loader" | "factory"))
+                    && matches!(p.name.as_str(), "brcmnand.0" | "loader" | "factory"))
                 || (board == BoardProfile::Tewa1108v && p.name == "loader")
             {
                 " <span class=\"badge\" data-t=\"recommended\">Recommended</span>"

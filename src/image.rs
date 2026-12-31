@@ -37,6 +37,7 @@ pub struct ValidatedImage {
 fn find_banner(data: &[u8]) -> Option<String> {
     let needle = b"U-Boot ";
     let mut start = 0usize;
+    let mut fallback: Option<String> = None;
     while let Some(rel) = data[start..].windows(needle.len()).position(|w| w == needle) {
         let pos = start + rel;
         let tail = &data[pos..data.len().min(pos + 96)];
@@ -49,11 +50,22 @@ fn find_banner(data: &[u8]) -> Option<String> {
             && slice.iter().all(|&b| b.is_ascii_graphic() || b == b' ')
             && let Ok(text) = std::str::from_utf8(slice)
         {
-            return Some(text.trim().to_string());
+            let trimmed = text.trim().to_string();
+            // Prefer the real version banner (e.g. "U-Boot 2026.07 ...") over
+            // incidental log/help strings that happen to contain "U-Boot ".
+            if slice
+                .get(needle.len())
+                .is_some_and(|b| b.is_ascii_digit())
+            {
+                return Some(trimmed);
+            }
+            if fallback.is_none() {
+                fallback = Some(trimmed);
+            }
         }
         start = pos + needle.len();
     }
-    None
+    fallback
 }
 
 fn validate_uboot_inner(
@@ -215,5 +227,12 @@ mod tests {
 
         assert!(validate_uboot_for_board(&g3000t, BoardProfile::SonyG3000t).is_ok());
         assert!(validate_uboot_for_board(&g3000t, BoardProfile::Tewa1108v).is_err());
+
+        // Prefer real "U-Boot 2026.07" banner over earlier incidental "U-Boot (lacks mw)" message.
+        let mut with_log = hg.clone();
+        let incidental = b"U-Boot (lacks mw); use stock-direct instead.\0";
+        with_log[0x200..0x200 + incidental.len()].copy_from_slice(incidental);
+        let validated = validate_uboot_for_board(&with_log, BoardProfile::FiberhomeHg5382a3).unwrap();
+        assert_eq!(validated.banner, "U-Boot 2026.07");
     }
 }

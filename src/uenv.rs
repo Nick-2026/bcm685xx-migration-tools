@@ -569,7 +569,10 @@ pub fn encode_redundant_env(
     entries.push((b"bootcmd", b"bcm_boot".to_vec()));
     if let Some(ethaddr) = stock_env.get(b"ethaddr") {
         let clean = strip_trailing_newlines(ethaddr);
-        if !clean.is_empty() {
+        // FiberHome HG5382A3 stock loader uEnv carries a hardcoded placeholder MAC
+        // on every unit; omit it so custom U-Boot applies the real MAC from factory.bin.
+        let is_fh_placeholder = clean.eq_ignore_ascii_case(b"6c:9e:7c:00:00:01");
+        if !clean.is_empty() && !is_fh_placeholder {
             entries.push((b"ethaddr", clean.to_vec()));
         }
     }
