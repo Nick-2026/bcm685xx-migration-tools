@@ -53,12 +53,25 @@
 #### 第 1 步：连接网线并开启原厂 Telnet
 1. 用网线将电脑直连光猫 **LAN2 口**（强烈推荐：LAN2 在原厂 UDP 救砖、定制 U-Boot 2026.07 与 OpenWrt 下均默认连通），电脑网卡配置静态 IP `192.168.1.2/24`（或自动获取）。
 2. 开启原厂 Telnet（按出厂批次/原厂固件版本选择对应方式）：
-   - **2025 年 10 月以前出厂（旧版原厂固件）**：查看光猫机身底部贴纸上的 **12 位大写 MAC 地址（去掉冒号）**，在电脑终端执行以下请求开启 Telnet：
+   - **旧批次（2025 年 10 月以前出厂）**：查看光猫机身底部贴纸上的 **12 位大写 MAC 地址（去掉冒号）**，在电脑终端执行以下请求开启 Telnet：
      ```sh
      curl "http://192.168.1.1/cgi-bin/telnetenable.cgi?telnetenable=1&key=<12位大写MAC>"
      ```
-   - **2025 年 10 月以后出厂（新版原厂固件）**：上述 `URL + MAC` 接口已被原厂封堵、无法开启 Telnet，请使用恩山社区提供的免依赖单文件 Python 脚本开启 Telnet（同时支持无密码读取超密）：
-     - [【烽火光猫】单文件管理脚本：无密码读超密、开Telnet（免装依赖）](https://www.right.com.cn/forum/thread-8491525-1-1.html)
+   - **新批次（2025 年 10 月以后出厂）**：新版固件已封堵上述 `URL + MAC` 的方式，请通过 `/fh_tool/api` 接口使用 Python 工具开启 Telnet（以下两种方式任选其一，原理相同）：
+     - **方式 1（推荐，直接通过 PyPI 安装 `fh_tool-cli`）**：需要 Python 3.8+ 环境：
+       ```sh
+       # 1. 安装 fh_tool-cli（或使用 uvx fh_tool-cli 直接免安装运行）
+       pip install fh_tool-cli
+
+       # 2. 配置光猫 IP 与 12 位大写 MAC（去掉冒号）
+       fh-tool config set --ip 192.168.1.1 --mac <12位大写MAC>
+
+       # 3. 探测接口端口（默认优先 8080，80 兜底）并开启 Telnet
+       fh-tool probe
+       fh-tool telnet enable --confirm
+       ```
+       > 💡 如果 `probe` 显示接口在 `80` 端口，可在命令后加上 `--fh-port 80`（例如 `fh-tool telnet enable --fh-port 80 --confirm`）。项目主页：[PyPI - fh_tool-cli](https://pypi.org/project/fh_tool-cli/)。
+     - **方式 2（免装依赖单文件 Python 脚本）**：参见恩山社区帖子 [【烽火光猫】单文件管理脚本：无密码读超密、开Telnet（免装依赖）](https://www.right.com.cn/forum/thread-8491525-1-1.html)。
 3. 使用 Telnet 登录 `192.168.1.1:23` 并提权至 `root`（其中 `<MAC后6位>` 为 MAC 地址最后 6 位**大写**十六进制字符）：
    - 用户名：`admin`
    - 密码：`Fh@<MAC后6位>`
