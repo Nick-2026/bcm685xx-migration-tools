@@ -51,10 +51,13 @@ Legacy volume names (`tewa_*`, `hg5382a3_*`, `g3000t_*`) remain supported at run
 
 1. **Connect Ethernet & Enable Telnet**:
    - Connect PC directly to **LAN2** (recommended; works in OEM U-Boot UDP rescue, custom U-Boot 2026.07, and OpenWrt) and set PC IP to `192.168.1.2/24` (or DHCP).
-   - Enable stock Telnet with the router's 12-character uppercase MAC (without colons, printed on the bottom label):
-     ```sh
-     curl "http://192.168.1.1/cgi-bin/telnetenable.cgi?telnetenable=1&key=<12-CHAR-UPPERCASE-MAC>"
-     ```
+   - Enable stock Telnet (choose the method for your manufacturing batch / stock firmware):
+     - **Units manufactured before Oct 2025 (older stock firmware)**: use the router's 12-character uppercase MAC (without colons, printed on the bottom label):
+       ```sh
+       curl "http://192.168.1.1/cgi-bin/telnetenable.cgi?telnetenable=1&key=<12-CHAR-UPPERCASE-MAC>"
+       ```
+     - **Units manufactured from Oct 2025 onward (newer stock firmware)**: the `telnetenable.cgi` URL + MAC method is blocked by stock firmware; enable Telnet using the dependency-free single-file Python script from the Right.com.cn community:
+       [【烽火光猫】单文件管理脚本：无密码读超密、开Telnet（免装依赖）](https://www.right.com.cn/forum/thread-8491525-1-1.html)
    - Log in via Telnet (`192.168.1.1:23`) and escalate to root (`<LAST6>` = last 6 uppercase hex digits of MAC):
      - Login: `admin` / `Fh@<LAST6>` (on China Mobile `CM` firmware this drops to `uid=1000` where `chmod`/`dd` return `Operation not permitted`)
      - Escalate: `su` -> password `hg2x0<LAST6>` -> verify `uid=0(root)`
